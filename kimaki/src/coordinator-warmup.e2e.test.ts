@@ -137,6 +137,7 @@ test('the coordinator stays warm while its worker runs, then compacts', async ()
       "synthetic",
       "assistant",
       "idle",
+      "system",
       "synthetic",
       "assistant",
       "idle",
