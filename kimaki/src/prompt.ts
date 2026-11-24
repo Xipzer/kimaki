@@ -43,6 +43,7 @@ import { discordMessageId, formatEcho, queuedItems } from './queue.ts'
 import { noAnswerError, parseRemoteResult, remoteEnvelope, promptFilePath, REMOTE_TIMEOUT_MS, type RemoteResult } from './remote-send.ts'
 import { parseTextMessage, type Route } from './routes.ts'
 import { allMessages } from './session-events.ts'
+import { recordPromptLinks } from './session-links.ts'
 import { addFollowers, agentSelection, ensureSessionMarker, forkBtw, isSessionGone, liveProject, replaceGoneSession, startSession, switchAgent, switchModel, withVariant, conversationProject } from './sessions.ts'
 import { cancelSleep } from './sleeps.ts'
 import type { ScheduledRun } from './system-prompt.ts'
@@ -442,6 +443,8 @@ export async function dispatch(
   const replaced = found instanceof Error && isSessionGone(found) ? await replaceGoneSession(bot, { conversation, sessionId: bound, route, author }) : null
   if (replaced instanceof Error) return replaced
   const sessionId = replaced ?? bound
+  // Fork: the sending session and sessions the text names become linked sessions (session-links.ts).
+  await recordPromptLinks(bot, { sessionId, text: routeText(route), senderSessionId: sender?.sessionId })
   const project = replaced ? await conversationProject(bot, conversation) : found
   if (project instanceof Error) return project
   const marked = await ensureSessionMarker(bot, {
