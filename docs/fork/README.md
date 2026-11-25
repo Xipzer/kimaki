@@ -72,3 +72,11 @@ Changes to anything external scripts call or parse (CLI output, commands, voice)
 ## Mirrored sessions (`mirror.ts`)
 
 `--peer-data-dir <dir>` pairs two Kimaki processes on one machine (Discord and a Vocorum hub) that share the OpenCode service. A root session one side starts is adopted by the other on its first event (`event-loop.ts` `resolveUnknownSession` → `adoptPeerSession`): same-ID thread when its channel is a project channel here, else a new thread. Prompts carry `metadata.discord.home`; `queue.ts` echoes the other side's as `» **user (Home):**`. `sessions.ts` never takes over a peer's marker (`isPeerMarker`). Hub pictures: `hub-icons.ts`.
+
+The hub bot shows `Idle` or `Working in N threads`. On a fresh gateway READY it reads the count again and republishes it, so the status returns after a hub restart even when no thread changes.
+
+### Routine opening regression gate
+
+The normal fork suite includes `src/mirror-routine.e2e.test.ts`. Before a mirror rollout, run it alongside `src/mirror-images.e2e.test.ts` and `src/mirror-voice.e2e.test.ts` in the isolated test environment. They exercise the same thread-adoption and inbox paths.
+
+For a routine starting in an existing mirrored thread, the opening must appear once whether the first inbox snapshot is already empty, still contains the held enqueue, or is the peer's only record of the item. Duplicate delivery and reconnect must leave the source turn count unchanged. The opening uses only the source's public echo, including any public pre-run output.
