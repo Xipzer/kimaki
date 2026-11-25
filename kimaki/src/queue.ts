@@ -21,6 +21,7 @@ import type { JsonValue, SessionInboxInfo, SessionMessageInfo, V2Event } from '@
 import type { Draft } from 'immer'
 
 import type { Bot } from './bot.ts'
+import { peerRoutineEcho } from './held-routine.ts'
 import { asSubtext, textOnly } from './format-parts.ts'
 import { stripTurnContext } from './system-prompt.ts'
 import { markdownPayloads, type DiscordPayload } from './markdown/components.ts'
@@ -252,7 +253,7 @@ export function promoteQueued(slice: Slice & { inboxID: string }) {
 // After a (re)connect: the inbox as OpenCode has it now. Items this view does
 // not know were queued while the bot was away; their acks, if any, are from
 // an older process, so they count as acked for the echo.
-export function hydrateQueue(slice: Slice & { inbox: readonly SessionInboxInfo[] }) {
+export function hydrateQueue(slice: Slice & { inbox: readonly SessionInboxInfo[]; importedPeer?: string }) {
   const { draft, inbox } = slice
   const users = inbox.filter((item) => item.type === 'user')
   const pending = new Set(users.map((item) => item.id))
@@ -268,6 +269,10 @@ export function hydrateQueue(slice: Slice & { inbox: readonly SessionInboxInfo[]
       return { ...existing, delivery: 'steer' }
     }
     const { external: _external, ...fields } = inputFields({ payload: item.payload, channelId: draft.channelId, home: draft.home })
+    // First seen in the imported thread's first snapshot rather than in a
+    // held enqueue. Known items returned above; reconnects do not post history.
+    const receipt = slice.importedPeer && peerRoutineEcho(item, slice.importedPeer, draft.home)
+    if (receipt) slice.emit({ type: 'send', text: receipt, echo: true })
     if (fields.mirror?.voiceNote && fields.echo) {
       // First seen in a cold inbox snapshot. Replaying a PUT under the source ID is idempotent.
       slice.emit({ type: 'send', text: fields.echo, echo: true, mirror: fields.mirror })

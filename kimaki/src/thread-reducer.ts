@@ -209,7 +209,7 @@ export type KimakiEvent =
   // After a (re)connect: which sessions of the thread run, and what they wait on.
   // `directory`: the root session's location now, null when it could not be read.
   // `model`: the root session's current model, so a run that was already going gets its footer.
-  | { type: 'kimaki.snapshot'; at: number; directory: string | null; activeSessionIds: readonly string[]; activeShellIds: readonly string[]; sessions: readonly SessionSnapshot[]; model?: ModelRef | null }
+  | { type: 'kimaki.snapshot'; at: number; directory: string | null; activeSessionIds: readonly string[]; activeShellIds: readonly string[]; sessions: readonly SessionSnapshot[]; model?: ModelRef | null; importedPeer?: string }
 
 export type ThreadEvent = V2Event | KimakiEvent
 
@@ -795,7 +795,7 @@ function applyKimaki({ draft, event, prefs, emit }: Context & { event: KimakiEve
         const child = draft.children[session.sessionId]
         if (!isRoot && !child) continue
         const label = child?.agent ?? null
-        if (session.inbox) hydrateQueue({ draft, emit, inbox: session.inbox })
+        if (session.inbox) hydrateQueue({ draft, emit, inbox: session.inbox, importedPeer: isRoot ? event.importedPeer : undefined })
         hydrateForms({ draft, emit, sessionId: session.sessionId, forms: session.forms, label })
         hydratePermissions({ draft, emit, sessionId: session.sessionId, requests: session.permissions, label })
       }
