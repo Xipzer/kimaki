@@ -55,7 +55,17 @@ export type PendingInput = {
 
 // `files`: the prompt's attachments as saved on this machine (the peer's data dir).
 // `label`: the name its echo line shows ("Xipz (Vocorum)").
-export type MirroredPrompt = { messageId: string; userId: string; username: string; label: string; text: string; files: Array<{ name: string; path: string }>; voiceNote?: VoiceNote }
+export type MirroredFile = { name: string; path: string; id?: string; contentType?: string }
+export type MirroredPrompt = { messageId: string; userId: string; username: string; label: string; text: string; files: MirroredFile[]; voiceNote?: VoiceNote }
+
+export function isCaptionlessUpload(prompt: MirroredPrompt): boolean {
+  return !prompt.voiceNote && !prompt.text.trim() && prompt.files.length > 0
+}
+
+// A media message has its own identity even if there is no text echo to post.
+function copyOnReceipt(prompt?: MirroredPrompt): boolean {
+  return !!prompt && (!!prompt.voiceNote || isCaptionlessUpload(prompt))
+}
 
 export function queuedItems(view: Pick<ThreadView, 'inbox'>): readonly PendingInput[] {
   return view.inbox.filter((item) => item.delivery === 'queue')
@@ -87,7 +97,11 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
     const who = `${name} (${from})`
     const [rawId, userId] = [discord['messageId'], discord['userId']]
     const attached = Array.isArray(discord['attachments']) ? discord['attachments'] : []
-    const files = attached.flatMap((file) => (file && typeof file === 'object' && !Array.isArray(file) && typeof file['name'] === 'string' && typeof file['path'] === 'string' ? [{ name: file['name'], path: file['path'] }] : []))
+    const files = attached.flatMap((file): MirroredFile[] => {
+      if (!file || typeof file !== 'object' || Array.isArray(file) || typeof file['name'] !== 'string' || typeof file['path'] !== 'string') return []
+      const id = file['id'], mime = file['contentType']
+      return [{ name: file['name'], path: file['path'], ...(typeof id === 'string' && sourceId.test(id) && { id }), ...(typeof mime === 'string' && { contentType: mime }) }]
+    })
     const mirror = typeof rawId === 'string' && sourceId.test(rawId) && typeof userId === 'string' ? { messageId: rawId, userId, username: name, label: who, text, files, ...(voiceNote && { voiceNote }) } : undefined
     // A prompt that carries its own line (a wake, a scheduled run) shows that line on both sides.
     const own = typeof discord['echo'] === 'string' ? discord['echo'] : null
@@ -111,13 +125,13 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
   }
 }
 
-// A hub adopting an existing thread can replay its own peer's voice notes, never the
+// A hub adopting an existing thread can replay its own peer's media messages, never the
 // inherited user messages of a fork or unrelated prompts in a normal /resume.
-export function replayVoiceNote(message: Extract<SessionMessageInfo, { type: 'user' }>, peer: { threadId: string; home: string }) {
+export function replayPeerMedia(message: Pick<Extract<SessionMessageInfo, { type: 'user' }>, 'text' | 'metadata'>, peer: { threadId: string; home: string }) {
   const origin = message.metadata?.['discord']
-  if (!origin || typeof origin !== 'object' || Array.isArray(origin) || origin['threadId'] !== peer.threadId || !origin['voiceNote']) return null
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin) || origin['threadId'] !== peer.threadId) return null
   const fields = inputFields({ payload: message, channelId: peer.threadId, home: peer.home })
-  return fields.mirror?.voiceNote && fields.echo ? { type: 'send' as const, text: fields.echo, echo: true, mirror: fields.mirror } : null
+  return fields.mirror && copyOnReceipt(fields.mirror) ? { type: 'send' as const, text: fields.echo ?? '', echo: true, mirror: fields.mirror } : null
 }
 
 function echoLine({ username, text }: { username: string | null; text: string }): string {
@@ -221,14 +235,14 @@ export function enqueueInput(
   if (external) draft.commandPending = null
   const meta = command ? { ...fields, ...command } : fields
   // Idle with nothing pending: OpenCode runs it at once, like a normal message.
-  const peerVoice = Boolean(meta.mirror?.voiceNote)
-  const acked = !peerVoice && item.delivery === 'queue' && (busy || draft.inbox.length > 0)
+  const peerMedia = copyOnReceipt(meta.mirror)
+  const acked = !peerMedia && item.delivery === 'queue' && (busy || draft.inbox.length > 0)
   const pending: PendingInput = { inboxID, delivery: item.delivery, ...meta, acked }
   draft.inbox.push(pending)
   // The peer gets the source message as soon as it exists, so edits and deletes address that same ID.
-  if (item.delivery !== 'queue' || peerVoice) {
-    if (!meta.echo) return
-    emit({ type: 'send', text: meta.echo, echo: true, ...(meta.mirror && { mirror: meta.mirror }) })
+  if (item.delivery !== 'queue' || peerMedia) {
+    if (!meta.echo && !peerMedia) return
+    emit({ type: 'send', text: meta.echo ?? '', echo: true, ...(meta.mirror && { mirror: meta.mirror }) })
     draft.lastKind = null
     return
   }
@@ -241,7 +255,7 @@ export function enqueueInput(
 
 export function deliverQueued(slice: Slice & { inboxID: string }) {
   const item = takeQueued(slice, slice.inboxID)
-  if (!item || item.mirror?.voiceNote || (!item.acked && !item.echo)) return
+  if (!item || copyOnReceipt(item.mirror) || (!item.acked && !item.echo)) return
   slice.draft.lastKind = null
   if (item.acked) return markStarted(slice, item)
   slice.emit({ type: 'send', text: item.echo ?? formatEcho(item), echo: true, ...(item.mirror && { mirror: item.mirror }) })
@@ -283,9 +297,9 @@ export function hydrateQueue(slice: Slice & { inbox: readonly SessionInboxInfo[]
     // held enqueue. Known items returned above; reconnects do not post history.
     const receipt = slice.importedPeer && peerRoutineEcho(item, slice.importedPeer, draft.home)
     if (receipt) slice.emit({ type: 'send', text: receipt, echo: true })
-    if (fields.mirror?.voiceNote && fields.echo) {
+    if (copyOnReceipt(fields.mirror)) {
       // First seen in a cold inbox snapshot. Replaying a PUT under the source ID is idempotent.
-      slice.emit({ type: 'send', text: fields.echo, echo: true, mirror: fields.mirror })
+      slice.emit({ type: 'send', text: fields.echo ?? '', echo: true, mirror: fields.mirror })
       return { inboxID: item.id, delivery: item.delivery, ...fields, acked: false }
     }
     return { inboxID: item.id, delivery: item.delivery, ...fields, acked: item.delivery === 'queue' }
