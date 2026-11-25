@@ -182,7 +182,9 @@ export function createEventLoop({
   // Every event of a thread enters here exactly once.
   function deliver(threadId: string, event: ThreadEvent) {
     logRun(threadId, event)
-    recorder.record(threadId, event)
+    const state = store.getState(), root = state.roots[threadId]
+    const source = isKimakiEvent(event) ? null : eventSessionId(event)
+    recorder.record(threadId, event, root, !!source && (source === root || !!state.threads[threadId]?.children[source]))
     if (!isKimakiEvent(event)) analytics.observe(event, store.getState().roots[threadId] === eventSessionId(event))
     // Interrupted runs are skipped: a new message or /abort caused them.
     if ((event.type === 'session.execution.succeeded' || event.type === 'session.execution.failed') && store.getState().roots[threadId] === event.data.sessionID) {
