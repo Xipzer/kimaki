@@ -38,6 +38,7 @@ import type { OpenCodeClient, OpencodeEndpoint } from './opencode-server.ts'
 import { logPrompt, prompt, runInSession, type Sender } from './prompt.ts'
 import { replaceProjectChannel } from './project.ts'
 import { formatEcho, formatEchoReply } from './queue.ts'
+import type { VoiceNote } from './voice-note.ts'
 import type { Route } from './routes.ts'
 import * as schema from './schema.ts'
 import { disabledSkillRules } from './builtin-skills.ts'
@@ -418,6 +419,7 @@ export async function startSession(
     showInput = startMessageId === null,
     threadName: explicitName,
     files: requestedFiles = [],
+    voiceNote,
     model: explicitModel,
     permissions,
     parentSessionId,
@@ -446,6 +448,7 @@ export async function startSession(
     // Default: the input text, flattened and cut to 80 chars.
     threadName?: string
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
     // Overrides the channel model for this session.
     model?: ModelChoice
     permissions?: PermissionRules
@@ -572,7 +575,7 @@ export async function startSession(
     bot.effects.run(thread.id, [{ type: 'send', text: formatEcho({ username: author.username, text: shown }), echo: true }])
   }
 
-  const base = { sessionId: session.id, threadId: thread.id, threadName, author, messageId, files, sender }
+  const base = { sessionId: session.id, threadId: thread.id, threadName, author, messageId, files, voiceNote, sender }
   // A new session has no run, question or permission to cancel: prompt directly instead of steer().
   const sent = route.kind === 'steer'
     ? await prompt(bot, { ...base, text: route.text, delivery: 'steer' })
@@ -592,12 +595,14 @@ export async function startCoordinator(
     author,
     messageId,
     files = [],
+    voiceNote,
   }: {
     channel: TextChannel
     route: Exclude<Route, { kind: 'btw' | 'new-session' | 'queue' }>
     author: Author
     messageId: string
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
   },
 ): Promise<Error | { threadId: string; sessionId: string }> {
   logPrompt({ route, author, target: `new coordinator in channel ${channel.id}`, files })
@@ -637,6 +642,7 @@ export async function startCoordinator(
     author,
     messageId,
     files,
+    voiceNote,
   })
   if (sent instanceof Error) return sent
   return { threadId: channel.id, sessionId: session.id }
@@ -942,6 +948,7 @@ export async function forkBtw(
     author,
     messageId,
     files = [],
+    voiceNote,
     agent,
     parentSessionId,
     sender,
@@ -951,6 +958,7 @@ export async function forkBtw(
     author: Author
     messageId: string
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
     // Another agent for the fork (/btw agent option, voice message); default keeps the source agent.
     agent?: string
     // Explicit `kimaki send --parent-session`, recorded in the fork's marker.
@@ -1037,6 +1045,7 @@ export async function forkBtw(
     messageId,
     delivery: 'steer',
     files,
+    voiceNote,
     sender,
   })
   if (sent instanceof Error) return sent
