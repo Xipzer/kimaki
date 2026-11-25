@@ -25,6 +25,7 @@ import path from 'node:path'
 
 import { createClient } from '@libsql/client'
 import { MessageFlags } from 'discord-api-types/v10'
+import { ActivityType, Events } from 'discord.js'
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
@@ -35,7 +36,6 @@ import { createLogger } from './logger.ts'
 import { heldRoutineReceipts } from './held-routine.ts'
 import * as schema from './schema.ts'
 import { channelForDirectory } from './sessions.ts'
-import { ActivityType } from 'discord.js'
 import { isBusy, type ThreadEvent } from './thread-reducer.ts'
 
 const logger = createLogger('MIRROR')
@@ -386,24 +386,34 @@ export async function followPeerPrompt(bot: HubMirror & { effects: Pick<Bot['eff
 
 // Hub side: the bot's custom status says whether this machine's agents are working, as the
 // hub shows it under the bot. One status per bot, so a count, not one thread's step.
-export function watchHubStatus(bot: Bot): () => void {
+export function watchHubStatus(bot: Pick<Bot, 'hubUrl' | 'discord' | 'store'>): () => void {
   if (!bot.hubUrl) return () => undefined
   let shown = ''
   let timer: ReturnType<typeof setTimeout> | null = null
-  const update = () => {
-    timer = null
+  const update = (readyShard?: number) => {
+    if (!bot.discord.user) return
     const busy = Object.values(bot.store.getState().threads).filter(isBusy).length
     const state = busy === 0 ? 'Idle' : `Working in ${busy} thread${busy === 1 ? '' : 's'}`
-    if (state === shown) return
+    // A fresh READY has no previous presence. Replay an unchanged count to that shard;
+    // a changed count still goes to every shard, even if READY beats the store timer.
+    if (state === shown && readyShard === undefined) return
+    bot.discord.user.setPresence({
+      ...(state === shown && { shardId: readyShard }),
+      activities: [{ type: ActivityType.Custom, name: 'Custom Status', state }],
+    })
     shown = state
-    bot.discord.user?.setPresence({ activities: [{ type: ActivityType.Custom, name: 'Custom Status', state }] })
   }
+  bot.discord.on(Events.ShardReady, update)
   update()
   const off = bot.store.subscribe(() => {
-    timer ??= setTimeout(update, 2_000)
+    timer ??= setTimeout(() => {
+      timer = null
+      update()
+    }, 2_000)
   })
   return () => {
     off()
+    bot.discord.off(Events.ShardReady, update)
     if (timer) clearTimeout(timer)
   }
 }
