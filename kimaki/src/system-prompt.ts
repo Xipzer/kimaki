@@ -690,14 +690,14 @@ export function stripTurnContext(text: string): string {
   return text.replace(/\n\n(<local-files>\n[\s\S]*?<\/local-files>\n)?<discord-user [^\n]*\/>$/, '')
 }
 
-const PromptAttachmentSchema = z.object({ name: z.string(), path: z.string(), inline: z.boolean() })
+const PromptAttachmentSchema = z.object({ name: z.string(), path: z.string(), inline: z.boolean(), missing: z.boolean().optional() })
 export type PromptAttachment = z.infer<typeof PromptAttachmentSchema>
 
 // Every attachment of the message, numbered in Discord order, so the user and the
 // model can refer to "image 2". Inline ones are already in the message.
 export function attachmentsBlock(attachments: readonly PromptAttachment[]): string {
   if (attachments.length === 0) return ''
-  const lines = attachments.map((file, index) => `${index + 1}. ${file.name}${file.inline ? ' (inline)' : ''}: ${file.path}`)
+  const lines = attachments.map((file, index) => `${index + 1}. ${file.name}${file.missing ? ': could not be downloaded, so you cannot see it. Ask the user to send it again if you need it' : `${file.inline ? ' (inline)' : ''}: ${file.path}`}`)
   return `<attachments>\nFiles of this message in the order the user attached them, saved on disk. Read the ones not marked inline with tools.\n${lines.join('\n')}\n</attachments>\n`
 }
 

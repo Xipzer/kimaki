@@ -153,6 +153,10 @@ async function splitPromptFiles(files: readonly PromptFile[], keepSource = false
   const attached: Array<{ uri: string; name: string }> = []
   const attachments: PromptAttachment[] = []
   for (const file of files) {
+    if (file.missing) {
+      attachments.push({ name: file.name, path: '', inline: false, missing: true })
+      continue
+    }
     const local = promptFilePath(file)
     const stat = await fs.promises.stat(local).catch(() => null)
     const tooBig = stat !== null && stat.size > OPENCODE_MAX_ATTACHMENT_BYTES
