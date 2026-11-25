@@ -21,6 +21,7 @@ import { ConfigError, DbError, OpenCodeError } from './errors.ts'
 import { createLogger } from './logger.ts'
 import { localTimestamp } from './system-prompt.ts'
 import type { ThreadEvent } from './thread-reducer.ts'
+import { openWorkspaceSteps } from './workspace-steps.ts'
 
 const logger = createLogger('EVENTS')
 
@@ -48,7 +49,9 @@ function truncateStrings(_key: string, value: unknown): unknown {
   return `${value.slice(0, MAX_STRING)}… [${value.length - MAX_STRING} chars truncated]`
 }
 
-export function createEventRecorder({ dataDir }: { dataDir: string }) {
+export function createEventRecorder({ dataDir, workspace = false }: { dataDir: string; workspace?: boolean }) {
+  let steps: ReturnType<typeof openWorkspaceSteps> | null = null
+  let retryAfter = 0
   const streams = new Map<string, { stream: fs.WriteStream; bytes: number }>()
   const created = { dir: false }
 
@@ -72,14 +75,24 @@ export function createEventRecorder({ dataDir }: { dataDir: string }) {
   }
 
   return {
-    record(threadId: string, event: ThreadEvent): void {
+    record(threadId: string, event: ThreadEvent, root?: string, belongs = false): void {
       if (SKIPPED_TYPES.has(event.type)) return
+      if (workspace && root && belongs && Date.now() >= retryAfter) {
+        try {
+          steps ??= openWorkspaceSteps(dataDir)
+          steps.record(threadId, root, event, belongs)
+        } catch (cause) {
+          retryAfter = Date.now() + 5_000
+          logger.warn('Cannot record Workspace steps; retaining the regular event journal', cause)
+        }
+      }
       const entry = open(threadId)
       const line = `${JSON.stringify({ at: Date.now(), event }, truncateStrings)}\n`
       entry.bytes += Buffer.byteLength(line)
       entry.stream.write(line)
     },
     async close(): Promise<void> {
+      steps?.close()
       await Promise.all(
         [...streams.values()].map(({ stream }) => new Promise<void>((resolve) => stream.end(() => resolve()))),
       )
