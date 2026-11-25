@@ -28,7 +28,8 @@ import { MessageFlags } from 'discord-api-types/v10'
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
-import type { MirroredPrompt } from './queue.ts'
+import { isCaptionlessUpload, replayPeerMedia, type MirroredPrompt } from './queue.ts'
+import { hubHasUpload, originalImageType, readIngressFile } from './mirror-files.ts'
 import { attachmentName, sourceId } from './voice-note.ts'
 import { createLogger } from './logger.ts'
 import { heldRoutineReceipts } from './held-routine.ts'
@@ -105,6 +106,15 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
       : importedPeer ? heldRoutineReceipts(held, sessionId, importedPeer, bot.home) : []
   await bot.eventLoop.bind({ threadId, sessionId, channelId: bound.channelId, directory, isNew, first })
   if (!isNew) {
+    // An imported same-ID thread skips history. An upload delivered during adoption
+    // may already be gone from the inbox too. Copy the held source without re-enqueueing it.
+    if (bot.hubUrl && bot.home) {
+      for (const e of held) {
+        if (e.type !== 'session.inbox.enqueued' || e.data.sessionID !== sessionId || e.data.item.type !== 'user') continue
+        const effect = replayPeerMedia(e.data.item.payload, { threadId: peerThread, home: bot.home })
+        if (effect && isCaptionlessUpload(effect.mirror)) bot.effects.run(threadId, [effect])
+      }
+    }
     const hydrated = await bot.eventLoop.syncThread(threadId, importedPeer)
     if (hydrated instanceof Error) logger.warn(`hydrate ${threadId}`, hydrated)
   }
@@ -168,12 +178,21 @@ async function voiceUpload(bot: HubMirror, prompt: MirroredPrompt): Promise<Uplo
 // Create, replay and edit use one writer. Only metadata describing actual multipart bytes gets a file ID.
 async function putPrompt(bot: HubMirror, threadId: string, prompt: MirroredPrompt, edited: string | null) {
   const note = prompt.voiceNote
+  const captionless = isCaptionlessUpload(prompt)
+  if (captionless && !edited && await hubHasUpload(bot, threadId, prompt)) return true
   const audio = await voiceUpload(bot, prompt)
   const files: Upload[] = []
   // Transcript-only fallback: no other attachment can stand in for the missing recording.
-  for (const file of note && !audio ? [] : prompt.files) {
-    const data = await fs.promises.readFile(file.path).catch(() => null)
-    if (data) files.push({ id: String(files.length), filename: attachmentName(file.name), data })
+  for (const [index, file] of (note && !audio ? [] : prompt.files).entries()) {
+    const data = captionless ? await readIngressFile(bot.peerDataDirs, prompt.messageId, index, file) : await fs.promises.readFile(file.path).catch(() => null)
+    if (captionless && !data) {
+      logger.warn(`missing original file for captionless mirror ${prompt.messageId}`)
+      return false // A blank message or a partial set of uploads is not a successful copy.
+    }
+    if (data) {
+      const type = file.contentType ?? (captionless ? originalImageType(data) : undefined)
+      files.push({ id: file.id ?? String(index), filename: attachmentName(file.name), ...(type && { content_type: type }), data })
+    }
   }
   if (audio) files.push(audio)
   const voice = { ...(note?.durationSecs !== undefined && { duration_secs: note.durationSecs }), ...(audio && { attachment_id: audio.id }) }

@@ -427,6 +427,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       if (effect.type === 'send' && effect.mirror) {
         await flush()
         if (mirrorPrompt && (await mirrorPrompt(threadId, effect.mirror))) continue
+        if (!effect.text) continue // A captionless upload has no text-only fallback.
         // Fork (mirror.ts): the echo of a prompt typed on the other chat follows its edits and deletes.
         const ids: string[] = []
         for (const payload of echoPayloads(effect.text)) {
