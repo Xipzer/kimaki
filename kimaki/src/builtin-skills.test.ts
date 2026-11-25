@@ -87,7 +87,6 @@ test('--disable-prompt removes exactly the headings of each section', () => {
     [
       "## Discord output",
       "## shell tool",
-      "## commit messages",
       "## uploading files to discord",
       "## generating audio from text",
       "## archiving the current thread",
