@@ -255,6 +255,13 @@ test('CLI help documents the supported P7 commands', async () => {
         -p, --prompt <text>             Text above the upload button
         --max-files <n>                 1 to 10 (default: 5)
 
+      panel <operation> <slot> [file]   Set, bind or clear the public Board in a registered session thread
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --title <title>                 One-line public Board title
+        --markdown <body>               Set an authored Markdown body instead of a project-relative .md file
+        --todos                         Publish subsequent successful root todowrite lists in Steps
+
       login <provider>                  Connect a provider using OpenCode integration credentials
         --data-dir <path>               Data directory (default: ~/.kimaki)
         --key <key>                     API key to store in OpenCode
@@ -449,7 +456,7 @@ test('CLI help documents the supported P7 commands', async () => {
       --worktrees                   Use a fresh Git worktree for new sessions unless the channel overrides it
       --allow-all-users             Every server member can use the bot (role "no-kimaki" still denies; provider login stays admin-only)
       --voice <name>                Voice of voice calls, saved for later starts (e.g. cove, juniper, sol). "default" resets it
-      --disable-skills <list>       Built-in Kimaki skills to turn off: "all" or a comma separated list (kimaki-debug,kimaki-tunnel)
+      --disable-skills <list>       Built-in Kimaki skills to turn off: "all" or a comma separated list (kimaki-debug,kimaki-tunnel,vocorum-panel)
       --disable-prompt <section>    System prompt section to remove from new sessions (repeatable): discord-permissions, kimaki-debugging, file-upload-requests, action-buttons, session-sleep, session-abort, cross-project-commands, waiting-sessions, critique-diffs, markdown-formatting, discord-callouts, search-result-urls, diagrams
       --no-analytics                Disable anonymous usage analytics (same as KIMAKI_STRADA_ENABLED=0)
       --coordinator [enabled]       Channel messages go to one long coordinator session that starts threads for the work. "false" turns it off (/toggle-coordinator sets one channel) (default: true)

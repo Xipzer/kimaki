@@ -10,6 +10,7 @@ import { readBuiltinSkills } from '../builtin-skills.ts'
 import { fileEditTool, recordToolEdits } from '../file-edit-log.ts'
 import { registerReminders, registerWarmup } from './coordinator.ts'
 import { createStoredMetadata } from './message-metadata.ts'
+import { panelAddress, registerPanel } from './panel.ts'
 import { turnContext } from '../system-prompt.ts'
 
 const exec = promisify(execFile)
@@ -36,6 +37,7 @@ export default Plugin.define({
   id: 'kimaki',
   async setup(ctx) {
     autostartBot()
+    await registerPanel(ctx)
     // Skills are per location, not per session, so OpenCode lists them in every
     // session, TUI included. Descriptions say they are for Kimaki sessions only;
     // the bot denies disabled ones per session (--disable-skills). A failed read
@@ -89,7 +91,9 @@ export default Plugin.define({
       // The only prompt change for every session, TUI included. The ID never
       // changes in a session, so the cached prompt prefix stays stable.
       event.system.push({ type: 'text', text: `OpenCode session ID: ${event.sessionID}` })
-      if (!(await marker(event.sessionID))) return
+      const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
+      if (!panelAddress(session)) delete event.tools['kimaki_panel']
+      if (!session?.metadata?.['kimaki']) return
       // The time since the previous reply and the <discord-user> context of each
       // prompt, built from its metadata, so the stored text stays clean for the TUI
       // and other clients. Same metadata, same text on every request: the cached

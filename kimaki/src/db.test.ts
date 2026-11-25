@@ -101,6 +101,7 @@ test('fresh install gets kimaki.db with the kimaki tables; subcommands never cre
       "session_links",
       "session_sleeps",
       "thread_sessions",
+      "workspace_boards",
     ]
   `)
   opened.close()
