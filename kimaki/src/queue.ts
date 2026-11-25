@@ -17,7 +17,7 @@
 // Discord source message (/queue, CLI, commands) are removed with /clear-queue.
 // The Discord handlers live in ingress.ts: this file must not import writers.
 
-import type { JsonValue, SessionInboxInfo, V2Event } from '@opencode/client'
+import type { JsonValue, SessionInboxInfo, SessionMessageInfo, V2Event } from '@opencode/client'
 import type { Draft } from 'immer'
 
 import type { Bot } from './bot.ts'
@@ -26,6 +26,7 @@ import { stripTurnContext } from './system-prompt.ts'
 import { markdownPayloads, type DiscordPayload } from './markdown/components.ts'
 import { BLANK_QUOTE_LINE, DISCORD_TEXT_LIMIT } from './markdown/render-markdown.ts'
 import type { Emit, ThreadView } from './thread-reducer.ts'
+import { readVoiceNote, sourceId, type VoiceNote } from './voice-note.ts'
 
 // A root inbox user item not delivered yet, in inbox order.
 export type PendingInput = {
@@ -47,11 +48,13 @@ export type PendingInput = {
   // Fork (mirror.ts): typed on the other chat of a mirrored session. A hub side shows it as
   // the person's own message instead of the echo line (effects.ts mirrorPrompt).
   mirror?: MirroredPrompt
+  // On the originating chat, an edit of a queued transcript keeps its provenance.
+  voiceNote?: VoiceNote
 }
 
 // `files`: the prompt's attachments as saved on this machine (the peer's data dir).
 // `label`: the name its echo line shows ("Xipz (Vocorum)").
-export type MirroredPrompt = { messageId: string; userId: string; username: string; label: string; text: string; files: Array<{ name: string; path: string }> }
+export type MirroredPrompt = { messageId: string; userId: string; username: string; label: string; text: string; files: Array<{ name: string; path: string }>; voiceNote?: VoiceNote }
 
 export function queuedItems(view: Pick<ThreadView, 'inbox'>): readonly PendingInput[] {
   return view.inbox.filter((item) => item.delivery === 'queue')
@@ -67,12 +70,15 @@ export function discordMessageId(messageId: string): string | null {
 }
 
 function inputFields({ payload, channelId, home = null }: { payload: { text: string; metadata?: { readonly [key: string]: JsonValue } }; channelId: string; home?: string | null }) {
-  const text = stripTurnContext(payload.text)
   const discord = payload.metadata?.['discord']
   // Sent outside Discord (TUI, other clients): echo it like V1 external sync did.
   if (!discord || typeof discord !== 'object' || Array.isArray(discord)) {
+    const text = stripTurnContext(payload.text)
     return { external: true, text, username: null, messageId: null, replyTo: null, echo: text.trim() ? formatEcho({ username: 'user', text }) : null, mirror: undefined }
   }
+  const voiceNote = readVoiceNote(discord['voiceNote'])
+  // A btw prompt contains routing instructions. The person's message is only the transcript.
+  const text = voiceNote?.transcript ?? stripTurnContext(payload.text)
   // Fork (mirror.ts): typed on the other chat of a mirrored session; its message is not in this one.
   const from = discord['home']
   if (home && typeof from === 'string' && from !== home) {
@@ -81,7 +87,7 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
     const [rawId, userId] = [discord['messageId'], discord['userId']]
     const attached = Array.isArray(discord['attachments']) ? discord['attachments'] : []
     const files = attached.flatMap((file) => (file && typeof file === 'object' && !Array.isArray(file) && typeof file['name'] === 'string' && typeof file['path'] === 'string' ? [{ name: file['name'], path: file['path'] }] : []))
-    const mirror = typeof rawId === 'string' && /^\d+$/.test(rawId) && typeof userId === 'string' ? { messageId: rawId, userId, username: name, label: who, text, files } : undefined
+    const mirror = typeof rawId === 'string' && sourceId.test(rawId) && typeof userId === 'string' ? { messageId: rawId, userId, username: name, label: who, text, files, ...(voiceNote && { voiceNote }) } : undefined
     // A prompt that carries its own line (a wake, a scheduled run) shows that line on both sides.
     const own = typeof discord['echo'] === 'string' ? discord['echo'] : null
     return { external: true, text, username: who, messageId: null, replyTo: null, echo: own ?? (text.trim() ? formatEcho({ username: who, text }) : null), mirror: own ? undefined : mirror }
@@ -92,6 +98,7 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
   const messageId = typeof raw === 'string' ? discordMessageId(raw) : null
   return {
     external: false,
+    ...(voiceNote && { voiceNote }),
     text,
     username: typeof username === 'string' ? username : null,
     messageId,
@@ -101,6 +108,15 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
     echo: typeof echo === 'string' ? echo : null,
     mirror: undefined,
   }
+}
+
+// A hub adopting an existing thread can replay its own peer's voice notes, never the
+// inherited user messages of a fork or unrelated prompts in a normal /resume.
+export function replayVoiceNote(message: Extract<SessionMessageInfo, { type: 'user' }>, peer: { threadId: string; home: string }) {
+  const origin = message.metadata?.['discord']
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin) || origin['threadId'] !== peer.threadId || !origin['voiceNote']) return null
+  const fields = inputFields({ payload: message, channelId: peer.threadId, home: peer.home })
+  return fields.mirror?.voiceNote && fields.echo ? { type: 'send' as const, text: fields.echo, echo: true, mirror: fields.mirror } : null
 }
 
 function echoLine({ username, text }: { username: string | null; text: string }): string {
@@ -204,10 +220,12 @@ export function enqueueInput(
   if (external) draft.commandPending = null
   const meta = command ? { ...fields, ...command } : fields
   // Idle with nothing pending: OpenCode runs it at once, like a normal message.
-  const acked = item.delivery === 'queue' && (busy || draft.inbox.length > 0)
+  const peerVoice = Boolean(meta.mirror?.voiceNote)
+  const acked = !peerVoice && item.delivery === 'queue' && (busy || draft.inbox.length > 0)
   const pending: PendingInput = { inboxID, delivery: item.delivery, ...meta, acked }
   draft.inbox.push(pending)
-  if (item.delivery !== 'queue') {
+  // The peer gets the source message as soon as it exists, so edits and deletes address that same ID.
+  if (item.delivery !== 'queue' || peerVoice) {
     if (!meta.echo) return
     emit({ type: 'send', text: meta.echo, echo: true, ...(meta.mirror && { mirror: meta.mirror }) })
     draft.lastKind = null
@@ -222,7 +240,7 @@ export function enqueueInput(
 
 export function deliverQueued(slice: Slice & { inboxID: string }) {
   const item = takeQueued(slice, slice.inboxID)
-  if (!item || (!item.acked && !item.echo)) return
+  if (!item || item.mirror?.voiceNote || (!item.acked && !item.echo)) return
   slice.draft.lastKind = null
   if (item.acked) return markStarted(slice, item)
   slice.emit({ type: 'send', text: item.echo ?? formatEcho(item), echo: true, ...(item.mirror && { mirror: item.mirror }) })
@@ -260,6 +278,11 @@ export function hydrateQueue(slice: Slice & { inbox: readonly SessionInboxInfo[]
       return { ...existing, delivery: 'steer' }
     }
     const { external: _external, ...fields } = inputFields({ payload: item.payload, channelId: draft.channelId, home: draft.home })
+    if (fields.mirror?.voiceNote && fields.echo) {
+      // First seen in a cold inbox snapshot. Replaying a PUT under the source ID is idempotent.
+      slice.emit({ type: 'send', text: fields.echo, echo: true, mirror: fields.mirror })
+      return { inboxID: item.id, delivery: item.delivery, ...fields, acked: false }
+    }
     return { inboxID: item.id, delivery: item.delivery, ...fields, acked: item.delivery === 'queue' }
   })
 }

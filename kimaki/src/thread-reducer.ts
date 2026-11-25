@@ -62,7 +62,7 @@ import {
 import { IDLE_REPLY, splitReplies } from './plugin/coordinator.ts'
 import { closePermission, hydratePermissions, showPermission, STATUS, type PendingPermission } from './permissions.ts'
 import { closeForm, formatAnswer, hydrateForms, showForm, withAnswer, type PendingForm } from './questions.ts'
-import { cancelQueued, deliverQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, type PendingInput } from './queue.ts'
+import { cancelQueued, deliverQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, replayVoiceNote, type PendingInput } from './queue.ts'
 
 export type Turn = {
   startedAt: number
@@ -207,7 +207,7 @@ export type KimakiEvent =
   // A session found by walking parentID after a bot restart.
   | { type: 'kimaki.child'; sessionId: string; agent: string }
   // History of a resumed or forked session, oldest first, then a closing note.
-  | { type: 'kimaki.replay'; messages: readonly SessionMessageInfo[]; note: string }
+  | { type: 'kimaki.replay'; messages: readonly SessionMessageInfo[]; note: string; mirrorFromThread?: string }
   // After a (re)connect: which sessions of the thread run, and what they wait on.
   // `directory`: the root session's location now, null when it could not be read.
   // `model`: the root session's current model, so a run that was already going gets its footer.
@@ -786,7 +786,7 @@ function applyKimaki({ draft, event, prefs, emit }: Context & { event: KimakiEve
       draft.commandPending = null
       return
     case 'kimaki.replay':
-      for (const effect of replayEffects({ messages: event.messages, prefs, note: event.note })) emit(effect)
+      for (const effect of replayEffects({ messages: event.messages, prefs, note: event.note, ...(event.mirrorFromThread && draft.home && { peer: { threadId: event.mirrorFromThread, home: draft.home } }) })) emit(effect)
       draft.lastKind = null
       return
     case 'kimaki.child':
@@ -834,18 +834,24 @@ function applyKimaki({ draft, event, prefs, emit }: Context & { event: KimakiEve
 }
 
 // The last text and tool blocks of the assistant messages, like live output
-// (V1 /resume and /fork showed the last 30 parts). User messages are skipped.
+// (V1 /resume and /fork showed the last 30 parts). Only hub mirror adoption includes peer voice notes.
 export function replayEffects({
   messages,
   prefs,
   note,
+  peer,
 }: {
   messages: readonly SessionMessageInfo[]
   prefs: Prefs
   note: string
+  peer?: { threadId: string; home: string }
 }): Effect[] {
-  type Block = { kind: 'text' | 'tool'; text: string }
+  type Block = { kind: 'text' | 'tool'; text: string } | { kind: 'voice'; effect: NonNullable<ReturnType<typeof replayVoiceNote>> }
   const blocks = messages.flatMap((message): Block[] => {
+    if (peer && message.type === 'user') {
+      const effect = replayVoiceNote(message, peer)
+      return effect ? [{ kind: 'voice', effect }] : []
+    }
     if (message.type !== 'assistant') return []
     return message.content.flatMap((part): Block[] => {
       if (part.type === 'text') {
@@ -864,6 +870,7 @@ export function replayEffects({
   const kept = blocks.slice(-REPLAY_LIMIT)
   const skipped = blocks.length - kept.length
   const effects = kept.map((block, index): Effect => {
+    if (block.kind === 'voice') return block.effect
     const previous = kept[index - 1]?.kind ?? null
     if (block.kind === 'text') return { type: 'markdown', text: block.text, blankLineBefore: previous === 'tool', replyTo: null }
     return { type: 'send', text: previous === 'text' ? `\n${block.text}` : block.text }
