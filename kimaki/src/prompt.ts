@@ -52,6 +52,7 @@ import type { ScheduledRun } from './system-prompt.ts'
 import { attachmentsBlock, type PromptAttachment, type TurnContext } from './system-prompt.ts'
 import { isBusy, type UploadFile } from './thread-reducer.ts'
 import { resolveWorkingDirectory } from './worktrees.ts'
+import type { VoiceNote } from './voice-note.ts'
 
 const logger = createLogger('PROMPT')
 
@@ -94,6 +95,7 @@ export async function prompt(
     messageId,
     delivery,
     files = [],
+    voiceNote,
     skills = [],
     id = promptIdForMessage(messageId),
     echo,
@@ -108,6 +110,7 @@ export async function prompt(
     messageId: string
     delivery: 'steer' | 'queue'
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
     // Skill IDs attached to the prompt (`/<skill>-skill`).
     skills?: readonly string[]
     id?: string
@@ -131,7 +134,7 @@ export async function prompt(
       files: attached,
       ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill })) }),
       delivery,
-      metadata: { discord: { ...discord, ...(echo && { echo }) }, ...(sender && { sender }) },
+      metadata: { discord: { ...discord, ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
     }),
   )
   if (result instanceof Error) return result
@@ -192,6 +195,7 @@ export async function steer(
     author: Author
     messageId: string
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
     skills?: readonly string[]
     echo?: string
     sender?: Sender
@@ -249,14 +253,14 @@ export async function abort(bot: Bot, { threadId }: { threadId: string }) {
 // An edited queued message: cancel the old item, queue the new text at the end.
 export async function requeueEdited(
   bot: Bot,
-  { message, inboxID, files }: { message: Message; inboxID: string; files: readonly PromptFile[] },
+  { message, inboxID, files, voiceNote }: { message: Message; inboxID: string; files: readonly PromptFile[]; voiceNote?: VoiceNote },
 ) {
   const route = parseTextMessage({ content: message.content })
   const sessionId = rootSession(bot, message.channelId)
   if (sessionId instanceof Error) return sessionId
   const cancelled = await cancelQueuedPrompt(bot, { threadId: message.channelId, inboxID })
   if (cancelled instanceof Error) return cancelled
-  const text = route?.kind === 'queue' || route?.kind === 'steer' ? route.text : files.length > 0 ? '' : null
+  const text = voiceNote ? message.content : route?.kind === 'queue' || route?.kind === 'steer' ? route.text : files.length > 0 ? '' : null
   if (text === null) return
   const author = { id: message.author.id, username: message.author.username }
   logPrompt({ route: { kind: 'queue', text }, author, target: `edited message in ${message.channelId}`, files })
@@ -270,6 +274,7 @@ export async function requeueEdited(
     messageId: message.id,
     delivery: 'queue',
     files,
+    ...(voiceNote && { voiceNote: { ...voiceNote, transcript: text } }),
     // IDs are unique per item: every edit gets its own.
     id: `${promptIdForMessage(message.id)}_e${message.editedTimestamp ?? Date.now()}`,
   })
@@ -364,6 +369,7 @@ export async function runInSession(
     author,
     messageId,
     files,
+    voiceNote,
     echo,
     sender,
     model,
@@ -376,12 +382,13 @@ export async function runInSession(
     author: Author
     messageId: string
     files: readonly PromptFile[]
+    voiceNote?: VoiceNote
     echo?: string
     sender?: Sender
     model?: ModelChoice | null
   },
 ) {
-  const base = { sessionId, threadId, threadName, author, messageId, files, echo, sender }
+  const base = { sessionId, threadId, threadName, author, messageId, files, voiceNote, echo, sender }
   switch (route.kind) {
     case 'shell':
       return shell(bot, { threadId, sessionId, command: route.command })
@@ -413,6 +420,7 @@ export async function dispatch(
     author,
     messageId,
     files = [],
+    voiceNote,
     echo,
     sender,
     model,
@@ -423,6 +431,7 @@ export async function dispatch(
     author: Author
     messageId: string
     files?: readonly PromptFile[]
+    voiceNote?: VoiceNote
     echo?: string
     sender?: Sender
     model?: ModelChoice | null
@@ -456,7 +465,7 @@ export async function dispatch(
   }
   switch (route.kind) {
     case 'btw':
-      return forkBtw(bot, { source: conversation, text: route.text, author, messageId, files, agent: route.agent, parentSessionId, sender })
+      return forkBtw(bot, { source: conversation, text: route.text, author, messageId, files, voiceNote, agent: route.agent, parentSessionId, sender })
     case 'new-session':
       // A fresh conversation in the same channel, with no history.
       return startSession(bot, {
@@ -467,6 +476,7 @@ export async function dispatch(
         messageId,
         startMessageId: null,
         files,
+        voiceNote,
         sender,
       })
     default: {
@@ -482,6 +492,7 @@ export async function dispatch(
         author,
         messageId,
         files,
+        voiceNote,
         echo,
         sender,
         model: coordinator ? null : model,

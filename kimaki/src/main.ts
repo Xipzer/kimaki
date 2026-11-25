@@ -165,7 +165,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const hubUrl = (options.peerDataDirs?.length ?? 0) > 0 ? hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token }) : null
   const effects = createEffectsRunner({
     discord,
-    ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token }) }),
+    ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
     // Viewed effects come from OpenCode events, so `opencode` below is always set by then.
     markViewed: async ({ sessionId, idle }) => {
       const result = await oc({ opencode }, 'mark session viewed', (client) => client.session.view({ sessionID: sessionId, idle }))
