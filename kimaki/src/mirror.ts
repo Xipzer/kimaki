@@ -31,6 +31,7 @@ import { discordSource, getJson } from './hub-icons.ts'
 import type { MirroredPrompt } from './queue.ts'
 import { attachmentName, sourceId } from './voice-note.ts'
 import { createLogger } from './logger.ts'
+import { heldRoutineReceipts } from './held-routine.ts'
 import * as schema from './schema.ts'
 import { channelForDirectory } from './sessions.ts'
 import { ActivityType } from 'discord.js'
@@ -96,14 +97,15 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
   const history = !isNew && bound.created
     ? await oc(bot, 'message.list', (client) => client.message.list({ sessionID: sessionId, order: 'desc', limit: 100 }))
     : null
+  const importedPeer = !isNew && !bound.created && bot.hubUrl && bot.home ? peerThread : null
   const first: ThreadEvent[] = isNew
     ? [...held]
     : history && !(history instanceof Error)
       ? [{ type: 'kimaki.replay', messages: [...history.data].reverse(), ...(bot.hubUrl && { mirrorFromThread: peerThread }), note: '-# Mirrored session: messages here and in the other chat reach the same agent.' }]
-      : []
+      : importedPeer ? heldRoutineReceipts(held, sessionId, importedPeer, bot.home) : []
   await bot.eventLoop.bind({ threadId, sessionId, channelId: bound.channelId, directory, isNew, first })
   if (!isNew) {
-    const hydrated = await bot.eventLoop.syncThread(threadId)
+    const hydrated = await bot.eventLoop.syncThread(threadId, importedPeer)
     if (hydrated instanceof Error) logger.warn(`hydrate ${threadId}`, hydrated)
   }
   logger.log(`mirrored session ${sessionId} in thread ${threadId}${bound.created ? '' : ' (same ID)'}`)

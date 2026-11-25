@@ -463,13 +463,13 @@ export function createEventLoop({
     // An existing session was bound to this thread (`/resume`, `/fork`). Its
     // live events wait until the snapshot is folded, so a newer event (an
     // execution that ended meanwhile) is never overwritten by older state.
-    async syncThread(threadId: string): Promise<OpenCodeError | void> {
+    async syncThread(threadId: string, importedPeer: string | null = null): Promise<OpenCodeError | void> {
       const client = connection.client
       if (!client || coldThreads.has(threadId)) return
       const entry: Held = { events: [], loading: true, failures: 0 }
       const result = await snapshots({ client, signal: AbortSignal.timeout(10_000), threadIds: [threadId], beforeRead: () => coldThreads.set(threadId, entry) })
       if (coldThreads.get(threadId) === entry) coldThreads.delete(threadId)
-      if (!(result instanceof Error)) for (const snapshot of result) deliver(snapshot.threadId, snapshot.event)
+      if (!(result instanceof Error)) for (const snapshot of result) deliver(snapshot.threadId, importedPeer ? { ...snapshot.event, importedPeer } : snapshot.event)
       for (const event of entry.events) fold(threadId, event)
       if (result instanceof Error) return result
     },
