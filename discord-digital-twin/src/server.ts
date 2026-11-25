@@ -257,6 +257,12 @@ export function createServer({
   // creation but before any request arrives (server hasn't started listening).
   let gateway!: DiscordGateway
 
+  const pin = async (channelId: string, messageId: string, pinned: boolean) => {
+    const changed = await prisma.message.updateMany({ where: { id: messageId, channelId }, data: { pinned } })
+    if (!changed.count) return Response.json({ code: 10008, message: 'Unknown Message' }, { status: 404 })
+    return new Response(null, { status: 204 })
+  }
+
   const app = new Spiceflow({ basePath: '/api/v10' })
     .onError(({ error }) => {
       if (error instanceof Response) {
@@ -632,8 +638,7 @@ export function createServer({
       method: 'PATCH',
       path: '/channels/:channel_id/messages/:message_id',
       async handler({ params, request }): Promise<APIMessage> {
-        const body =
-          (await request.json()) as RESTPatchAPIChannelMessageJSONBody
+        const body = await readMessageBody(request)
         const channel = await prisma.channel.findUnique({
           where: { id: params.channel_id },
         })
@@ -650,7 +655,7 @@ export function createServer({
         const existing = await prisma.message.findUnique({
           where: { id: params.message_id },
         })
-        if (!existing) {
+        if (!existing || existing.channelId !== params.channel_id) {
           throw new Response(
             JSON.stringify({
               code: 10008,
@@ -660,11 +665,15 @@ export function createServer({
             { status: 404, headers: { 'Content-Type': 'application/json' } },
           )
         }
+        const previous: APIAttachment[] = JSON.parse(existing.attachments)
+        const replace = Array.isArray(body.attachments) || body.uploadedAttachments.length > 0
+        const attachments = [...previous.filter(a => body.attachments?.some(ref => String(ref.id) === a.id)), ...body.uploadedAttachments]
         await prisma.message.update({
           where: { id: params.message_id },
           data: {
             content: body.content ?? existing.content,
             editedTimestamp: new Date(),
+            ...(replace && { attachments: JSON.stringify(attachments) }),
             ...(body.embeds ? { embeds: JSON.stringify(body.embeds) } : {}),
             ...(body.components
               ? { components: JSON.stringify(body.components) }
@@ -699,6 +708,12 @@ export function createServer({
         })
         return apiMessage
       },
+    })
+    .route({
+      method: 'PUT', path: '/channels/:channel_id/messages/pins/:message_id', handler: ({ params }) => pin(params.channel_id, params.message_id, true),
+    })
+    .route({
+      method: 'DELETE', path: '/channels/:channel_id/messages/pins/:message_id', handler: ({ params }) => pin(params.channel_id, params.message_id, false),
     })
     .route({
       method: 'DELETE',
@@ -2152,7 +2167,7 @@ export function createServer({
 
 export function startServer(components: ServerComponents): Promise<number> {
   return new Promise((resolve, reject) => {
-    components.httpServer.listen(0, () => {
+    components.httpServer.listen(0, '127.0.0.1', () => {
       const address = components.httpServer.address()
       if (!address || typeof address === 'string') {
         reject(new Error('Failed to get server address'))

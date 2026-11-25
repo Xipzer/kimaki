@@ -15,6 +15,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { reservedBoardFile } from './board-document.ts'
 import crypto from 'node:crypto'
 import { Events, MessageFlags, type Message } from 'discord.js'
 import * as errore from 'errore'
@@ -616,6 +617,8 @@ export async function send(
   input: SendInput,
   { localOnly = false, task, shownIn }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string } = {},
 ) {
+  const reserved = reservedBoardFile(input.files)
+  if (reserved) return reserved
   if (input.worktree !== undefined && (input.cwd || input.threadId || input.sessionId || input.notifyOnly)) {
     return new ConfigError({ reason: '--worktree requires a new session without --cwd or --notify-only.' })
   }
@@ -750,6 +753,8 @@ export async function send(
 // `kimaki upload-to-discord`: posts local files into the session's thread (or the voice channel chat),
 // after the output already queued there. Answers once Discord has them.
 export async function upload(bot: Bot, { id, files }: { id: string; files: Array<{ path: string; name: string }> }) {
+  const reserved = reservedBoardFile(files)
+  if (reserved) return reserved
   const { sessionThreads, roots } = bot.store.getState()
   const sessionThread = sessionThreads[id] ?? (roots[id] ? id : undefined)
   // Voice calls have no session: they upload into the text chat of the voice channel.
