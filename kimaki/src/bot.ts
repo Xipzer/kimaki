@@ -35,7 +35,8 @@ const logger = createLogger('BOT')
 
 export type Author = { id: string; username: string }
 
-export type PromptFile = { uri: string; name: string; source?: { id: string; contentType?: string } }
+// `missing`: the user attached it but it could not be downloaded (no local copy, empty uri).
+export type PromptFile = { uri: string; name: string; source?: { id: string; contentType?: string }; missing?: true }
 
 // Prompt cache warmup windows (plugin/coordinator.ts): a keep-alive every
 // intervalMs while a coordinator's channel is busy (at most maxMs after its
