@@ -26,6 +26,7 @@ import { createLogger } from './logger.ts'
 import { createCoordinatorNotes } from './coordinator.ts'
 import { installPluginShim, watchOpencode, type OpencodeEndpoint } from './opencode-server.ts'
 import { countUserProjects, defaultMachineName } from './project.ts'
+import { retryRefused } from './refused-retry.ts'
 import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
@@ -133,6 +134,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
       // discord.js retries a 429 until it passes. Command creates fail fast instead
       // (slash-commands.ts retries later): a full daily create budget would block them for hours.
       rejectOnRateLimit: (data) => data.method.toUpperCase() === 'POST' && data.route.endsWith('/commands'),
+      // Fork (refused-retry.ts): writes made while the hub restarts arrive late instead of never.
+      makeRequest: retryRefused(),
       ...(options.discordRestUrl && { api: options.discordRestUrl, version: '10' }),
     },
   })
