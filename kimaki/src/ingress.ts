@@ -119,7 +119,7 @@ async function saveAttachments({
       .writeFile(file, bytes)
       .catch((e) => new AttachmentError({ file: attachment.name, cause: e }))
     if (written instanceof Error) return written
-    saved.push({ uri: pathToFileURL(file).href, name: attachment.name })
+    saved.push({ uri: pathToFileURL(file).href, name: attachment.name, source: { id: attachment.id, ...(attachment.contentType && { contentType: attachment.contentType }) } })
   }
   return saved
 }
