@@ -29,6 +29,7 @@ import { ActivityType, Events } from 'discord.js'
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
+import { untilAccepted } from './refused-retry.ts'
 import { isCaptionlessUpload, replayPeerMedia, type MirroredPrompt } from './queue.ts'
 import { hubHasUpload, originalImageType, readIngressFile } from './mirror-files.ts'
 import { attachmentName, sourceId } from './voice-note.ts'
@@ -126,12 +127,14 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
 async function hubPut(bot: Pick<Bot, 'hubUrl' | 'token'>, pathname: string, body: unknown): Promise<boolean> {
   if (!bot.hubUrl) return false
   const raw = body instanceof FormData || body instanceof Uint8Array
-  const response = await fetch(`${bot.hubUrl}${pathname}`, {
+  const signal = AbortSignal.timeout(30_000)
+  // Fork (refused-retry.ts): a hub restart refuses connections briefly; the PUT is idempotent anyway.
+  const response = await untilAccepted(() => fetch(`${bot.hubUrl}${pathname}`, {
     method: 'PUT',
     headers: { authorization: `Bot ${bot.token}`, ...(!raw && { 'content-type': 'application/json' }), ...(body instanceof Uint8Array && { 'content-type': 'application/octet-stream' }) },
     body: raw ? (body as FormData | Uint8Array) : JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  }).catch((error: Error) => error)
+    signal,
+  }), signal).catch((error: Error) => error)
   if (response instanceof Error || !response.ok) {
     logger.warn(`hub PUT ${pathname} failed: ${response instanceof Error ? response.message : `${response.status} ${(await response.text().catch(() => '')).slice(0, 200)}`}`)
     return false
