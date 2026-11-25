@@ -112,15 +112,6 @@ export function baseInstructions({
 
       Per-turn Discord metadata like the current user and the Discord thread title is delivered in a \`<discord-user ... />\` line at the end of each user message.
 
-      ## commit messages
-
-      When you commit, end the commit message with the Discord link of the thread that made the change, so anyone can open the conversation (and \`kimaki session read <link>\` works on the machine that ran it):
-
-      \`\`\`
-      Discord: https://discord.com/channels/${guildId}/${threadId}
-      \`\`\`
-
-      Links have the form \`https://discord.com/channels/<guild_id>/<thread_id>\`. For changes made by another session, use that session's link (see "who edited a file").
     `],
     ['discord-permissions', dedent`
       ## permissions
@@ -475,7 +466,6 @@ export function baseInstructions({
 
       Output is newest first. Each row has the **session ID** (\`ses_xxx\`), the **title** (Discord thread name, so you can tell what that session was doing), and **time ago** (when it last edited the file).
 
-      Use this before committing a file this session did not edit. Get the original session's link with \`kimaki session url <session_id>\` and put it as the last line of the commit message: \`Discord: https://discord.com/channels/<guild_id>/<thread_id>\`. If that session has no Kimaki thread, use \`Session: ses_xxx\` instead. If this session edited the file, use this thread's link. If files come from different sessions, split the commit by session. Do not attribute another session's edits to this one.
     `],
     ['cross-project-commands', dedent`
       ## cross-project commands
