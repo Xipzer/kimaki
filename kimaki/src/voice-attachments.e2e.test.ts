@@ -53,7 +53,8 @@ const matchers: DeterministicMatcher[] = [
   reply('voice-plan', 'voice plan ok'),
   reply('order-start', 'order start ok'),
   // Above order-start: the thread name in <discord-user> repeats that marker.
-  { ...reply('order-voice', 'order voice ok'), priority: 600 },
+  // Slow: the typed text interrupts this run, and an instant answer can land before the interrupt.
+  { ...slowTextMatcher({ marker: 'order-voice', text: 'order voice ok', delayMs: 2_000 }), priority: 600 },
   { ...reply('order-text', 'order text ok'), priority: 600 },
 ]
 
