@@ -98,7 +98,7 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
     const [rawId, userId] = [discord['messageId'], discord['userId']]
     const attached = Array.isArray(discord['attachments']) ? discord['attachments'] : []
     const files = attached.flatMap((file): MirroredFile[] => {
-      if (!file || typeof file !== 'object' || Array.isArray(file) || typeof file['name'] !== 'string' || typeof file['path'] !== 'string') return []
+      if (!file || typeof file !== 'object' || Array.isArray(file) || typeof file['name'] !== 'string' || typeof file['path'] !== 'string' || !file['path']) return []
       const id = file['id'], mime = file['contentType']
       return [{ name: file['name'], path: file['path'], ...(typeof id === 'string' && sourceId.test(id) && { id }), ...(typeof mime === 'string' && { contentType: mime }) }]
     })

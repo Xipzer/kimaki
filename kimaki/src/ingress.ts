@@ -111,15 +111,21 @@ async function saveAttachments({
   if (created instanceof Error) return created
   const saved: PromptFile[] = []
   for (const [index, attachment] of attachments.entries()) {
-    const bytes = await download(attachment.url)
-    if (bytes instanceof Error) return bytes
+    const source = { id: attachment.id, ...(attachment.contentType && { contentType: attachment.contentType }) }
+    // One unreachable file must not drop the user's whole message: send it without that file.
+    const bytes = await download(attachment.url).then((first) => (first instanceof Error ? download(attachment.url) : first))
+    if (bytes instanceof Error) {
+      logger.warn(`attachment ${attachment.name} of message ${messageId} not downloaded`, bytes)
+      saved.push({ uri: '', name: attachment.name, source, missing: true })
+      continue
+    }
     // Index prefix: two attachments may share a name.
     const file = path.join(directory, `${index}-${path.basename(attachment.name) || 'attachment'}`)
     const written = await fs.promises
       .writeFile(file, bytes)
       .catch((e) => new AttachmentError({ file: attachment.name, cause: e }))
     if (written instanceof Error) return written
-    saved.push({ uri: pathToFileURL(file).href, name: attachment.name, source: { id: attachment.id, ...(attachment.contentType && { contentType: attachment.contentType }) } })
+    saved.push({ uri: pathToFileURL(file).href, name: attachment.name, source })
   }
   return saved
 }
@@ -137,10 +143,12 @@ async function remotePromptText(url: string) {
 }
 
 async function download(url: string): Promise<AttachmentError | Buffer> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) }).catch((e) => new AttachmentError({ file: url, cause: e }))
+  // The URL carries a signature: errors name the host only.
+  const file = URL.canParse(url) ? new URL(url).host : 'attachment'
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) }).catch((e) => new AttachmentError({ file, cause: e }))
   if (response instanceof Error) return response
-  if (!response.ok) return new AttachmentError({ file: `${url} (HTTP ${response.status})` })
-  const body = await response.arrayBuffer().catch((e) => new AttachmentError({ file: url, cause: e }))
+  if (!response.ok) return new AttachmentError({ file: `${file} (HTTP ${response.status})` })
+  const body = await response.arrayBuffer().catch((e) => new AttachmentError({ file, cause: e }))
   if (body instanceof Error) return body
   return Buffer.from(body)
 }
@@ -270,7 +278,10 @@ async function handleRemoteEnvelope(bot: Bot, { message, channelId, threadId }: 
   const target = threadId ? { threadId } : { channelId }
   const input = prompt instanceof Error ? prompt : parseInput(sendInput, { ...value.options, ...target, prompt })
   const attachments = [...message.attachments.values()].filter((attachment) => attachment !== promptAttachment)
-  const files = await saveAttachments({ dataDir: bot.dataDir, messageId: message.id, attachments })
+  const saved = await saveAttachments({ dataDir: bot.dataDir, messageId: message.id, attachments })
+  // A remote send is all or nothing: the sender retries the whole envelope.
+  const lost = saved instanceof Error ? null : saved.find((file) => file.missing)
+  const files = lost ? new AttachmentError({ file: lost.name }) : saved
   const result = input instanceof Error ? input : files instanceof Error ? files : await send(bot, { ...input, files }, { localOnly: true, shownIn: message.id })
   const answer = JSON.stringify(result instanceof Error ? { error: result.message } : result)
   await message
@@ -338,6 +349,11 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     attachments: attachments.filter((attachment) => attachment !== voice),
   })
   if (files instanceof Error) return routeError(files)
+  const missing = files.filter((file) => file.missing).map((file) => file.name)
+  if (missing.length > 0) {
+    await message.reply({ content: formatError(`Could not download ${missing.join(', ')}. Sent your message without ${missing.length === 1 ? 'it' : 'them'}; attach ${missing.length === 1 ? 'it' : 'them'} again if needed.`), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+    if (!voice && !message.content.trim() && missing.length === files.length) return
+  }
   const directory = sessionId && voice ? await workingDirectory(bot, { sessionId, projectDirectory: project.directory }) : project.directory
   if (directory instanceof Error) return routeError(directory)
   const spoken = voice && status
