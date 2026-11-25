@@ -62,7 +62,7 @@ import {
 import { IDLE_REPLY } from './plugin/coordinator.ts'
 import { closePermission, hydratePermissions, showPermission, STATUS, type PendingPermission } from './permissions.ts'
 import { closeForm, formatAnswer, hydrateForms, showForm, withAnswer, type PendingForm } from './questions.ts'
-import { cancelQueued, deliverQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, replayVoiceNote, type PendingInput } from './queue.ts'
+import { cancelQueued, deliverQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, replayPeerMedia, type PendingInput } from './queue.ts'
 
 export type Turn = {
   startedAt: number
@@ -836,7 +836,7 @@ function applyKimaki({ draft, event, prefs, emit }: Context & { event: KimakiEve
 }
 
 // The last text and tool blocks of the assistant messages, like live output
-// (V1 /resume and /fork showed the last 30 parts). Only hub mirror adoption includes peer voice notes.
+// (V1 /resume and /fork showed the last 30 parts). Only hub mirror adoption includes peer media.
 export function replayEffects({
   messages,
   prefs,
@@ -848,11 +848,11 @@ export function replayEffects({
   note: string
   peer?: { threadId: string; home: string }
 }): Effect[] {
-  type Block = { kind: 'text' | 'tool'; text: string } | { kind: 'voice'; effect: NonNullable<ReturnType<typeof replayVoiceNote>> }
+  type Block = { kind: 'text' | 'tool'; text: string } | { kind: 'media'; effect: NonNullable<ReturnType<typeof replayPeerMedia>> }
   const blocks = messages.flatMap((message): Block[] => {
     if (peer && message.type === 'user') {
-      const effect = replayVoiceNote(message, peer)
-      return effect ? [{ kind: 'voice', effect }] : []
+      const effect = replayPeerMedia(message, peer)
+      return effect ? [{ kind: 'media', effect }] : []
     }
     if (message.type !== 'assistant') return []
     return message.content.flatMap((part): Block[] => {
@@ -868,7 +868,7 @@ export function replayEffects({
   const kept = blocks.slice(-REPLAY_LIMIT)
   const skipped = blocks.length - kept.length
   const effects = kept.map((block, index): Effect => {
-    if (block.kind === 'voice') return block.effect
+    if (block.kind === 'media') return block.effect
     const previous = kept[index - 1]?.kind ?? null
     if (block.kind === 'text') return { type: 'markdown', text: block.text, blankLineBefore: previous === 'tool', replyTo: null }
     return { type: 'send', text: previous === 'text' ? `\n${block.text}` : block.text }

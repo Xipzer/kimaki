@@ -121,7 +121,7 @@ export async function prompt(
     sender?: Sender
   },
 ): Promise<OpenCodeUnavailableError | OpenCodeError | void> {
-  const { attached, attachments } = await splitPromptFiles(files)
+  const { attached, attachments } = await splitPromptFiles(files, bot.peerDataDirs.length > 0)
   // The text stays as the user wrote it. The plugin renders the <discord-user>
   // context from this metadata into the model request only (turnContext()).
   // Fork (mirror.ts): `home` tells a peer Kimaki serving this session on another chat where the prompt was typed.
@@ -148,7 +148,7 @@ const OPENCODE_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const INLINE_MEDIA_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf'])
 
 // `attachments` keeps every file in the user's order, so "the second image" resolves.
-async function splitPromptFiles(files: readonly PromptFile[]) {
+async function splitPromptFiles(files: readonly PromptFile[], keepSource = false) {
   const attached: Array<{ uri: string; name: string }> = []
   const attachments: PromptAttachment[] = []
   for (const file of files) {
@@ -157,7 +157,7 @@ async function splitPromptFiles(files: readonly PromptFile[]) {
     const tooBig = stat !== null && stat.size > OPENCODE_MAX_ATTACHMENT_BYTES
     if (!tooBig) attached.push({ uri: file.uri, name: file.name })
     // Text files count as not inline: the extension cannot tell text from binary.
-    attachments.push({ name: file.name, path: local, inline: !tooBig && INLINE_MEDIA_EXTENSIONS.has(path.extname(file.name).toLowerCase()) })
+    attachments.push({ name: file.name, path: local, inline: !tooBig && INLINE_MEDIA_EXTENSIONS.has(path.extname(file.name).toLowerCase()), ...(keepSource && file.source) })
   }
   return { attached, attachments }
 }
