@@ -19,6 +19,11 @@ export default defineConfig({
     hookTimeout: 60_000,
     env: {
       KIMAKI_VITEST: '1',
+      // The bot runs in the test process: a transcription key or Whisper URL from the
+      // developer's shell would be tried before the fake provider of a test.
+      OPENAI_API_KEY: '',
+      GEMINI_API_KEY: '',
+      KIMAKI_WHISPER_URL: '',
     },
     pool: 'forks',
     maxWorkers: workers,
