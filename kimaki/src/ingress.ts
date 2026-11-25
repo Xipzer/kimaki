@@ -43,12 +43,13 @@ import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { parseInput, sendInput } from './lock-routes.ts'
 import { cancelQueuedPrompt, dispatch, requeueEdited, send } from './prompt.ts'
-import { fanOutToPeers } from './mirror.ts'
+import { cacheVoiceSource, fanOutToPeers } from './mirror.ts'
 import { REMOTE_PROMPT_FILE, REMOTE_RESULT_PREFIX, REMOTE_SEND_PREFIX } from './remote-send.ts'
 import { echoPayloads, formatEcho, queuedItemFor } from './queue.ts'
 import { parseTextMessage, type Route } from './routes.ts'
 import { primaryAgents, startCoordinator, startSession } from './sessions.ts'
 import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceMediaType, type AttachmentLike } from './voice.ts'
+import { attachmentName, type VoiceNote } from './voice-note.ts'
 
 const logger = createLogger('INGRESS')
 // Later messages of the channel wait for downloads (createIngress).
@@ -159,18 +160,19 @@ function attachmentLike(attachment: Attachment): AttachmentLike {
 async function voiceRoute(
   bot: Bot,
   { message, attachment, directory, inSession, onRetry }: { message: Message; attachment: Attachment; directory: string; inSession: boolean; onRetry: (text: string) => void },
-): Promise<Error | Route> {
+): Promise<Error | { route: Route; voiceNote: VoiceNote }> {
   const audio = await download(attachment.url)
   if (audio instanceof Error) return audio
   const agents = await primaryAgents(bot, directory)
   if (agents instanceof Error) return agents
+  const contentType = voiceMediaType(attachment)
   const result = await transcribe({
     db: bot.db,
     token: bot.token,
     opencodeDbFile: bot.opencodeDbFile,
     baseUrls: bot.transcriptionBaseUrls,
     audio,
-    mediaType: voiceMediaType(attachment),
+    mediaType: contentType,
     directory,
     // The ID is what switchAgent and session.create take.
     agents: agents.map((agent) => ({ name: agent.id, description: agent.description ?? '' })),
@@ -179,7 +181,14 @@ async function voiceRoute(
   })
   if (result instanceof Error) return result
   logger.log(`voice message ${message.id} -> ${result.route}${result.agent ? ` (${result.agent})` : ''}`)
-  return parseVoiceMessage(result)
+  const voiceNote: VoiceNote = {
+    transcript: result.transcription,
+    ...(attachment.duration !== null && Number.isFinite(attachment.duration) && attachment.duration >= 0 && { durationSecs: attachment.duration }),
+    attachment: { id: attachment.id, name: attachmentName(attachment.name), contentType },
+  }
+  // Reuse the transcription download. It is never a second model input or a second CDN request.
+  if (!bot.hubUrl && bot.peerDataDirs.length) await cacheVoiceSource(bot.dataDir, message.id, attachment.id, audio)
+  return { route: parseVoiceMessage(result), voiceNote }
 }
 
 // The one status reply under a voice message. `initial` is the error message whose Retry was clicked.
@@ -331,12 +340,14 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   if (files instanceof Error) return routeError(files)
   const directory = sessionId && voice ? await sessionDirectory(bot, sessionId) : project.directory
   if (directory instanceof Error) return routeError(directory)
-  const route = voice && status
+  const spoken = voice && status
     ? await voiceRoute(bot, { message, attachment: voice, directory, inSession: Boolean(sessionId), onRetry: (text) => void status.retrying(text) })
-    : (parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null))
-  if (route instanceof Error) return routeError(route)
+    : null
+  if (spoken instanceof Error) return routeError(spoken)
+  const route = spoken?.route ?? parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null)
   await status?.clear()
   if (!route) return
+  const input = { author, messageId: message.id, files, voiceNote: spoken?.voiceNote }
   // dispatch, startSession and startCoordinator log the prompt (logPrompt).
   // The transcription is not visible anywhere else.
   if (voice && (thread || coordinator) && route.kind !== 'shell' && route.kind !== 'command' && route.kind !== 'skill') {
@@ -352,16 +363,14 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   if (coordinator && channel.type === ChannelType.GuildText) {
     // A spoken agent is for a new thread: the coordinator keeps its own agent and model.
     const result = route.kind === 'new-session' || (route.kind === 'steer' && route.agent)
-      ? await startSession(bot, { channelId, directory: project.directory, route: { kind: 'steer', text: route.text, ...(route.agent && { agent: route.agent }) }, author, messageId: message.id, startMessageId: null, files })
+      ? await startSession(bot, { ...input, channelId, directory: project.directory, route: { kind: 'steer', text: route.text, ...(route.agent && { agent: route.agent }) }, startMessageId: null })
       : bot.store.getState().roots[channel.id]
-        ? await dispatch(bot, { conversation: channel, route, author, messageId: message.id, files })
+        ? await dispatch(bot, { ...input, conversation: channel, route })
         : await startCoordinator(bot, {
             channel,
             // Queue and btw need a session to wait for or fork from: the first input is a plain prompt.
             route: route.kind === 'shell' || route.kind === 'command' || route.kind === 'skill' || route.kind === 'steer' ? route : { kind: 'steer', text: route.text },
-            author,
-            messageId: message.id,
-            files,
+            ...input,
           })
     if (result instanceof Error) return reportError(result)
     if (!result || result.threadId === channel.id) return
@@ -378,16 +387,14 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
       channelId,
       directory: project.directory,
       route: first,
-      author,
-      messageId: message.id,
+      ...input,
       showInput: Boolean(voice),
-      files,
     })
     if (started instanceof Error) return reportError(started)
     return
   }
 
-  const result = await dispatch(bot, { conversation: thread, route, author, messageId: message.id, files })
+  const result = await dispatch(bot, { ...input, conversation: thread, route })
   if (result instanceof Error) return reportError(result)
   if (!result) return
   const note =
@@ -437,6 +444,16 @@ export function createIngress() {
   }
 
   function register(bot: Bot) {
+    // A starter voice note lives in the project channel, not in its new thread. Its
+    // copy is still keyed by the starter message's ID. Ignore unrelated channels.
+    const hasMirrorSource = async (message: Pick<Message, 'id' | 'channelId' | 'attachments'>) => {
+      if (!bot.peerDataDirs.length) return false
+      const roots = bot.store.getState().roots
+      if (roots[message.channelId] || roots[message.id]) return true
+      if (!message.attachments.some((a) => isVoiceAttachment(attachmentLike(a)))) return false
+      const project = await projectOf(bot, message.channelId)
+      return !(project instanceof Error) && project?.channel_type === 'text'
+    }
     bot.discord.on(Events.MessageCreate, (message) => {
       // Webhooks have no member to check. Own messages only matter as remote send envelopes.
       if (message.webhookId) return
@@ -449,7 +466,7 @@ export function createIngress() {
     // Deleting a queued Discord message removes it from the queue.
     bot.discord.on(Events.MessageDelete, (message) => {
       // Fork (mirror.ts): the other chat's copy of a prompt in a session thread goes too.
-      if (bot.peerDataDirs.length > 0 && bot.store.getState().roots[message.channelId]) fanOutToPeers(bot, 'mirror.echo', { messageId: message.id, text: null })
+      if (bot.peerDataDirs.length) void hasMirrorSource(message).then((yes) => { if (yes) fanOutToPeers(bot, 'mirror.echo', { messageId: message.id, text: null }) })
       serialize({ bot, channelId: message.channelId, task: async () => {
         const item = queuedItemFor(bot, { threadId: message.channelId, messageId: message.id })
         if (!item) return
@@ -459,17 +476,22 @@ export function createIngress() {
     })
     // Editing a queued message re-queues the new text at the end (spec 9.2.2
     // option A: the inbox has no API to change an item's text).
-    bot.discord.on(Events.MessageUpdate, (_old, message) => {
+    bot.discord.on(Events.MessageUpdate, (old, message) => {
       if (message.author?.bot) return
-      if (bot.peerDataDirs.length > 0 && bot.store.getState().roots[message.channelId] && typeof message.content === 'string') {
-        fanOutToPeers(bot, 'mirror.echo', { messageId: message.id, text: message.content })
+      if (bot.peerDataDirs.length && typeof message.content === 'string' && old.content !== message.content) {
+        const text = message.content
+        void hasMirrorSource(message).then((yes) => { if (yes) fanOutToPeers(bot, 'mirror.echo', { messageId: message.id, text }) })
       }
       serialize({ bot, channelId: message.channelId, task: async () => {
         const full = message.partial ? await message.fetch().catch(() => null) : message
-        if (!full?.guild || !queuedItemFor(bot, { threadId: full.channelId, messageId: full.id })) return
+        if (!full?.guild) return
+        const queued = queuedItemFor(bot, { threadId: full.channelId, messageId: full.id })
+        if (!queued) return
+        // A native voice note has empty Discord content. Pins and attachment refreshes are not transcript edits.
+        if (queued.voiceNote && (!full.content.trim() || old.content === full.content || full.content === queued.voiceNote.transcript)) return
         if (!(await canUseKimaki(bot, { guild: full.guild, userId: full.author.id }))) return
         // The re-queued prompt must carry the message's attachments again.
-        const files = await saveAttachments({ dataDir: bot.dataDir, messageId: full.id, attachments: [...full.attachments.values()] })
+        const files = await saveAttachments({ dataDir: bot.dataDir, messageId: full.id, attachments: [...full.attachments.values()].filter((a) => a.id !== queued.voiceNote?.attachment?.id) })
         if (files instanceof Error) {
           logger.error(`edit of ${full.id}`, files)
           return
@@ -477,7 +499,7 @@ export function createIngress() {
         // Read again: the item may have started while the files were saved.
         const item = queuedItemFor(bot, { threadId: full.channelId, messageId: full.id })
         if (!item) return
-        const result = await requeueEdited(bot, { message: full, inboxID: item.inboxID, files })
+        const result = await requeueEdited(bot, { message: full, inboxID: item.inboxID, files, voiceNote: item.voiceNote })
         if (result instanceof Error) logger.warn(`edit of queued ${full.id} failed`, result)
       } })
     })

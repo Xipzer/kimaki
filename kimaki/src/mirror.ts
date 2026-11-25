@@ -24,10 +24,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { createClient } from '@libsql/client'
+import { MessageFlags } from 'discord-api-types/v10'
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
 import type { MirroredPrompt } from './queue.ts'
+import { attachmentName, sourceId } from './voice-note.ts'
 import { createLogger } from './logger.ts'
 import * as schema from './schema.ts'
 import { channelForDirectory } from './sessions.ts'
@@ -97,7 +99,7 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
   const first: ThreadEvent[] = isNew
     ? [...held]
     : history && !(history instanceof Error)
-      ? [{ type: 'kimaki.replay', messages: [...history.data].reverse(), note: '-# Mirrored session: messages here and in the other chat reach the same agent.' }]
+      ? [{ type: 'kimaki.replay', messages: [...history.data].reverse(), ...(bot.hubUrl && { mirrorFromThread: peerThread }), note: '-# Mirrored session: messages here and in the other chat reach the same agent.' }]
       : []
   await bot.eventLoop.bind({ threadId, sessionId, channelId: bound.channelId, directory, isNew, first })
   if (!isNew) {
@@ -127,30 +129,85 @@ async function hubPut(bot: Pick<Bot, 'hubUrl' | 'token'>, pathname: string, body
 
 const DISCORD_EPOCH = 1_420_070_400_000
 
-// A Discord-typed prompt in the hub thread, as the person's own message with its Discord id.
+// The two IDs, never a path from prompt metadata, locate the original transcription download.
+function voiceSource(dir: string, messageId: string, id: string) {
+  return sourceId.test(messageId) && sourceId.test(id) ? path.join(dir, 'attachments', messageId, `voice-${id}`) : null
+}
+
+export async function cacheVoiceSource(dir: string, messageId: string, id: string, audio: Buffer) {
+  const file = voiceSource(dir, messageId, id)
+  if (!file || !audio.length) return
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`
+  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    .then(() => fs.promises.writeFile(tmp, audio, { mode: 0o600, flag: 'wx' }))
+    .then(() => fs.promises.rename(tmp, file))
+    .catch(async () => {
+      logger.warn(`voice source unavailable for mirror of ${messageId}; keeping the transcript`)
+      await fs.promises.unlink(tmp).catch(() => undefined)
+    })
+}
+
+type HubMirror = Pick<Bot, 'hubUrl' | 'token' | 'peerDataDirs'>
+type Upload = { id: string; filename: string; content_type?: string; duration_secs?: number; data: Buffer }
+
+async function voiceUpload(bot: HubMirror, prompt: MirroredPrompt): Promise<Upload | null> {
+  const note = prompt.voiceNote
+  if (!note?.attachment) return null
+  const { id, name, contentType } = note.attachment
+  for (const dir of bot.peerDataDirs) {
+    const file = voiceSource(dir, prompt.messageId, id)
+    if (!file) continue
+    const data = await fs.promises.readFile(file).catch(() => null)
+    if (data?.length) return { id, filename: attachmentName(name), content_type: contentType, ...(note.durationSecs !== undefined && { duration_secs: note.durationSecs }), data }
+  }
+  return null
+}
+
+// Create, replay and edit use one writer. Only metadata describing actual multipart bytes gets a file ID.
+async function putPrompt(bot: HubMirror, threadId: string, prompt: MirroredPrompt, edited: string | null) {
+  const note = prompt.voiceNote
+  const audio = await voiceUpload(bot, prompt)
+  const files: Upload[] = []
+  // Transcript-only fallback: no other attachment can stand in for the missing recording.
+  for (const file of note && !audio ? [] : prompt.files) {
+    const data = await fs.promises.readFile(file.path).catch(() => null)
+    if (data) files.push({ id: String(files.length), filename: attachmentName(file.name), data })
+  }
+  if (audio) files.push(audio)
+  const voice = { ...(note?.durationSecs !== undefined && { duration_secs: note.durationSecs }), ...(audio && { attachment_id: audio.id }) }
+  const payload = {
+    id: prompt.messageId,
+    channel_id: threadId,
+    author: { id: prompt.userId, username: prompt.username },
+    content: prompt.text,
+    timestamp: new Date(Number(BigInt(prompt.messageId) >> 22n) + DISCORD_EPOCH).toISOString(),
+    ...(edited && { edited_timestamp: edited }),
+    type: 0,
+    ...(note && { flags: MessageFlags.IsVoiceMessage, ...(Object.keys(voice).length > 0 && { voice_note: voice }) }),
+    attachments: files.map(({ data, ...info }) => ({ ...info, size: data.length })),
+  }
+  const route = `/hub/mirror/messages/${prompt.messageId}`
+  if (!files.length) return hubPut(bot, route, payload)
+  const form = new FormData()
+  form.append('payload_json', JSON.stringify(payload))
+  files.forEach((file, index) => form.append(`files[${index}]`, new Blob([new Uint8Array(file.data)], { type: file.content_type ?? 'application/octet-stream' }), file.filename))
+  return hubPut(bot, route, form)
+}
+
 // Prompts this process put into the hub, for their later edit or delete on Discord.
-const mirroredPrompts = new Map<string, { threadId: string; prompt: MirroredPrompt }>()
+const mirroredPrompts = new Map<string, { threadId: string; prompt: MirroredPrompt; edited: string | null; written: Promise<boolean> }>()
 
 // Attachments go as multipart (payload_json + files[n]) so the hub keeps the files.
-export function mirrorPrompt(bot: Pick<Bot, 'hubUrl' | 'token'>) {
-  return async (threadId: string, prompt: MirroredPrompt) => {
-    mirroredPrompts.set(prompt.messageId, { threadId, prompt })
+export function mirrorPrompt(bot: HubMirror) {
+  return (threadId: string, prompt: MirroredPrompt) => {
+    const prev = mirroredPrompts.get(prompt.messageId)
+    // Retry with the latest transcript, even if the original is replayed after an edit.
+    const copy = prev?.edited && prev.prompt.voiceNote ? prev : { threadId, prompt, edited: null }
+    const write = () => putPrompt(bot, copy.threadId, copy.prompt, copy.edited)
+    const written = prev ? prev.written.then(write) : write()
+    mirroredPrompts.set(prompt.messageId, { ...copy, written })
     if (mirroredPrompts.size > 500) mirroredPrompts.delete(mirroredPrompts.keys().next().value!)
-    const files = (await Promise.all(prompt.files.map(async (file) => ({ ...file, data: await fs.promises.readFile(file.path).catch(() => null) })))).filter((file) => file.data)
-    const payload = {
-      id: prompt.messageId,
-      channel_id: threadId,
-      author: { id: prompt.userId, username: prompt.username },
-      content: prompt.text,
-      timestamp: new Date(Number(BigInt(prompt.messageId) >> 22n) + DISCORD_EPOCH).toISOString(),
-      type: 0,
-      attachments: files.map((file, index) => ({ id: String(index), filename: file.name })),
-    }
-    if (files.length === 0) return hubPut(bot, `/hub/mirror/messages/${prompt.messageId}`, payload)
-    const form = new FormData()
-    form.append('payload_json', JSON.stringify(payload))
-    files.forEach((file, index) => form.append(`files[${index}]`, new Blob([new Uint8Array(file.data!)]), file.name))
-    return hubPut(bot, `/hub/mirror/messages/${prompt.messageId}`, form)
+    return written
   }
 }
 
@@ -287,26 +344,23 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
 
 // A prompt typed on the other chat was edited (text) or deleted (null): its copy here follows.
 // Discord side: the echo line. Hub side: the person's message the hub mirror holds.
-export async function followPeerPrompt(bot: Bot, { messageId, text }: { messageId: string; text: string | null }): Promise<{ followed: boolean }> {
+export async function followPeerPrompt(bot: HubMirror & { effects: Pick<Bot['effects'], 'editEcho'> }, { messageId, text }: { messageId: string; text: string | null }): Promise<{ followed: boolean }> {
   if (!bot.hubUrl) return { followed: await bot.effects.editEcho(messageId, text) }
   const mirrored = mirroredPrompts.get(messageId)
   if (!mirrored) return { followed: false }
   if (text === null) {
     mirroredPrompts.delete(messageId)
+    await mirrored.written
     const response = await fetch(`${bot.hubUrl}/hub/mirror/messages/${messageId}`, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch(() => null)
     return { followed: Boolean(response?.ok) }
   }
   const { threadId, prompt } = mirrored
-  const followed = await hubPut(bot, `/hub/mirror/messages/${messageId}`, {
-    id: messageId,
-    channel_id: threadId,
-    author: { id: prompt.userId, username: prompt.username },
-    content: text,
-    timestamp: new Date(Number(BigInt(messageId) >> 22n) + DISCORD_EPOCH).toISOString(),
-    edited_timestamp: new Date().toISOString(),
-    type: 0,
-  })
-  return { followed }
+  if (prompt.voiceNote && !text.trim()) return { followed: await mirrored.written }
+  const updated = { ...prompt, text, ...(prompt.voiceNote && { voiceNote: { ...prompt.voiceNote, transcript: text } }) }
+  const edited = new Date().toISOString()
+  const written = mirrored.written.then(() => putPrompt(bot, threadId, updated, edited))
+  mirroredPrompts.set(messageId, { threadId, prompt: updated, edited, written })
+  return { followed: await written }
 }
 
 // Hub side: the bot's custom status says whether this machine's agents are working, as the
