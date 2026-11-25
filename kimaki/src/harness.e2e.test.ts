@@ -88,7 +88,7 @@ test('a second bot on the same lock port stops the running one and takes over', 
     import { startBot } from ${JSON.stringify(path.resolve('src/main.ts'))}
     import { startLockServer } from ${JSON.stringify(path.resolve('src/lock-server.ts'))}
     import { disabledAnalytics } from ${JSON.stringify(path.resolve('src/analytics.ts'))}
-    const lock = await startLockServer({ port: ${port}, dataDir: ${JSON.stringify(otherData)} })
+    const lock = await startLockServer({ port: ${port}, dataDir: ${JSON.stringify(otherData)}, evict: false })
     if (lock instanceof Error) throw lock
     const result = await startBot({ analytics: disabledAnalytics, lock, ...${JSON.stringify({ dataDir: otherData, token: twin.discord.botToken, appId: twin.discord.botUserId, discordRestUrl: twin.discord.restUrl, opencodeServiceFile: server.serviceFile, opencodeConfigDir: server.configDir, opencodeDbFile: server.dbFile, ensureOpencode: false, kimakiArgv: ['kimaki'] })} })
     if (result instanceof Error) throw result
@@ -105,7 +105,7 @@ test('a second bot on the same lock port stops the running one and takes over', 
   await ready
   expect(await fetch(`http://127.0.0.1:${port}/health`).then((response) => response.json())).toEqual({ status: 'ok', pid: child.pid, wrapperPid: null })
   // The old bot gets SIGTERM, shuts down cleanly, then the new one binds the port.
-  const replacement = await startTestBot({ dataDir: otherData, twin, server, lockPort: port })
+  const replacement = await startTestBot({ dataDir: otherData, twin, server, lockPort: port, testLockTakeover: true })
   onTestFinished(() => replacement.stop())
   await exited
   expect(child.exitCode).toBe(0)

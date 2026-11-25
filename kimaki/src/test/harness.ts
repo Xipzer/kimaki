@@ -59,6 +59,7 @@ export function freePort(): Promise<number> {
 // The real native binary. node_modules/.bin/opencode is a sh wrapper that
 // survives SIGTERM and orphans the server.
 export function opencodeBinary(): string {
+  if (process.env['KIMAKI_TEST_OPENCODE_BIN']) return process.env['KIMAKI_TEST_OPENCODE_BIN']
   const require = createRequire(import.meta.url)
   const packageJsonPath = require.resolve('@opencode/cli/package.json')
   return path.join(path.dirname(packageJsonPath), 'bin/opencode.exe')
@@ -147,6 +148,7 @@ export async function startOpencodeTestServer({
   mcp,
   plugins = [],
   warming,
+  todos,
 }: {
   matchers?: DeterministicMatcher[]
   beforeModelResponse?: (request: TestModelRequest) => Promise<void> | void
@@ -163,6 +165,7 @@ export async function startOpencodeTestServer({
   plugins?: string[]
   // OpenCode's own keep-alives (config `warming`), e.g. { interval: '500 millis', duration: '2 seconds' }.
   warming?: { interval?: string; duration?: string }
+  todos?: boolean
 } = {}): Promise<OpencodeTestServer> {
   // realpath: macOS tmpdir is /var/... but OpenCode resolves /private/var/...
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kimaki-e2e-')))
@@ -204,6 +207,7 @@ export async function startOpencodeTestServer({
       plugins: plugins.map((plugin) => pathToFileURL(plugin).href),
       ...(mcp && { mcp }),
       ...(warming && { warming }),
+      ...(todos && { experimental: { todo: true } }),
     }),
     OPENCODE_DISABLE_PROJECT_CONFIG: '1',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
@@ -570,6 +574,7 @@ export async function startTestBot({
   opencodeDbFile = server.dbFile,
   realtimeBaseUrls,
   lockPort,
+  testLockTakeover = false,
   saveTwinCredentials = true,
   analytics,
   clock,
@@ -580,7 +585,7 @@ export async function startTestBot({
   mirror,
 }: {
   dataDir: string
-  twin: TestTwin
+  twin: { discord: Pick<TestTwin['discord'], 'restUrl' | 'botToken' | 'botUserId'> }
   server: OpencodeTestServer
   // Voice transcription against startFakeGemini() / startFakeOpenAI().
   geminiBaseUrl?: string
@@ -591,6 +596,8 @@ export async function startTestBot({
   // Voice calls against startFakeLive().
   realtimeBaseUrls?: RealtimeBaseUrls
   lockPort?: number
+  // Only the takeover test, after it verifies the previous PID is its fixture child.
+  testLockTakeover?: boolean
   // false: the data dir is used as is (a V1 database the bot start must import).
   saveTwinCredentials?: boolean
   // Default: off. Tests pass createAnalytics() with a local OTLP endpoint.
@@ -617,7 +624,7 @@ export async function startTestBot({
     opened.close()
     if (saved instanceof Error) throw saved
   }
-  const lock = await startLockServer({ port: lockPort ?? await freePort(), dataDir })
+  const lock = await startLockServer({ port: lockPort ?? await freePort(), dataDir, evict: testLockTakeover })
   if (lock instanceof Error) throw lock
   const bot = await startBot({
     dataDir,

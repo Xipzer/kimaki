@@ -188,6 +188,16 @@ export const session_links = s.sqliteTable('session_links', {
   s.index('session_links_session_id_last_contact_at_idx').on(table.session_id, table.last_contact_at),
 ])
 
+// Fork: one author-published Board per thread. A cleared row retains the version
+// high-water mark. Each transport remembers only its own carrier message ID.
+export const workspace_boards = s.sqliteTable('workspace_boards', {
+  thread_id: s.text().primaryKey().notNull(), session_id: s.text().notNull(),
+  version: s.integer().notNull(), digest: s.text(), message_id: s.text(), attachment_id: s.text(), applied: s.integer().notNull(),
+  create_nonce: s.text(), create_version: s.integer(),
+  title: s.text(), body: s.text(), bound_file: s.text(), bound_root: s.text(),
+  with_todos: s.integer({ mode: 'boolean' }).notNull(), steps: s.text(), todo_at: s.integer().notNull(),
+})
+
 export const relations = defineRelations({
   thread_sessions,
   bot_tokens,
