@@ -28,6 +28,7 @@ import { installPluginShim, watchOpencode, type OpencodeEndpoint } from './openc
 import { countUserProjects, defaultMachineName } from './project.ts'
 import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
+import { confirmsWorkspace } from './workspace-steps.ts'
 import { channelDefaults, createPluginWait, refreshCliContext } from './sessions.ts'
 import { createInteractionRegistry, registerSlashCommands } from './slash-commands.ts'
 import { createSleepLock } from './sleeps.ts'
@@ -161,10 +162,12 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(() => Promise.race([discord.destroy(), sleep(DISCORD_CLOSE_WAIT_MS, undefined, { ref: false })]))
   cleanup.defer(() => options.analytics.flush())
   const store = createBotStore()
-  const recorder = createEventRecorder({ dataDir: options.dataDir })
+  const privateGateway = hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token })
+  const workspace = !!privateGateway && await confirmsWorkspace(privateGateway, options.token)
+  const recorder = createEventRecorder({ dataDir: options.dataDir, workspace })
   cleanup.defer(() => recorder.close())
   // Fork (mirror.ts): on a Vocorum hub with a peer, prompts typed on Discord show as the person's own messages.
-  const hubUrl = (options.peerDataDirs?.length ?? 0) > 0 ? hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token }) : null
+  const hubUrl = (options.peerDataDirs?.length ?? 0) > 0 ? privateGateway : null
   const effects = createEffectsRunner({
     discord,
     ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
