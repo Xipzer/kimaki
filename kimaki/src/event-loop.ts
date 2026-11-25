@@ -366,6 +366,7 @@ export function createEventLoop({
           activeSessionIds,
           activeShellIds: activeShellIds.filter((id) => view?.shells[id] !== undefined),
           sessions: sessions.filter((session): session is SessionSnapshot => !(session instanceof Error)),
+          model: info?.model ? { providerID: info.model.providerID, id: info.model.id, ...(info.model.variant && { variant: info.model.variant }) } : null,
         }
         return { threadId, event }
       }),
