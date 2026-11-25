@@ -9,6 +9,7 @@ import { goke } from 'goke'
 
 import { registerBotCommands, registerLoginCommands, registerStartCommand, registerToolCommands } from './cli/bot.ts'
 import { registerAgentUiCommands, registerDiscordCommands } from './cli/discord.ts'
+import { registerPanelCommand } from './cli/panel.ts'
 import { registerChannelPreferenceCommands, registerChannelWorktreeCommand, registerProjectCommands, registerWorktreeCommands } from './cli/project.ts'
 import { registerScheduleCommands, registerSendCommand } from './cli/schedule.ts'
 import { registerSessionActionCommands, registerSessionHistoryCommands, registerSessionQueryCommands } from './cli/session.ts'
@@ -26,6 +27,7 @@ registerSessionQueryCommands(cli)
 registerChannelPreferenceCommands(cli)
 registerSessionActionCommands(cli)
 registerAgentUiCommands(cli)
+registerPanelCommand(cli)
 registerLoginCommands(cli)
 registerSendCommand(cli)
 registerSessionHistoryCommands(cli)
