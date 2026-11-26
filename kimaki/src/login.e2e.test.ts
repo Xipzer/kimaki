@@ -28,7 +28,8 @@ test('/login API key stores an OpenCode credential and makes its provider availa
   const user = discord.channel(channelId).user(TEST_USER_ID)
   await user.runSlashCommand({ name: 'login' })
   const provider = await waitForSelectMenu({ discord, channelId, prefix: 'login_provider:' })
-  expect(provider.select.options.map((option) => option.label)).toMatchInlineSnapshot(`
+  // The page count follows the provider catalog of the OpenCode version under test.
+  expect(provider.select.options.map((option) => option.label.replace(/^(Next page → \(2\/)\d+\)$/, '$1N)'))).toMatchInlineSnapshot(`
     [
       "Anthropic",
       "OpenAI",
@@ -53,7 +54,7 @@ test('/login API key stores an OpenCode credential and makes its provider availa
       "Amazon Bedrock",
       "Vertex",
       "Azure",
-      "Next page → (2/10)",
+      "Next page → (2/N)",
     ]
   `)
   await user.selectMenu({ messageId: provider.message.id, customId: provider.select.custom_id, values: ['openai'] })

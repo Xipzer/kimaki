@@ -123,7 +123,8 @@ test('skill changes write only the changed command; the same catalog writes noth
   expect(writes).toEqual(['POST'])
   const id = (await demo())?.id
 
-  // Same file content again: OpenCode rescans and publishes skill.updated, the commands stay the same.
+  // Same file content again: OpenCode 2.0 rescans and publishes skill.updated, 2.2 publishes
+  // nothing. Either way the commands stay the same.
   const event = new Promise<void>((resolve) => {
     const stop = bot.opencode.subscribe((event) => {
       if (event.type !== 'skill.updated') return
@@ -132,7 +133,7 @@ test('skill changes write only the changed command; the same catalog writes noth
     })
   })
   fs.writeFileSync(skillFile, skillText('Demo skill'))
-  await event
+  await Promise.race([event, new Promise((resolve) => setTimeout(resolve, 2_000))])
   // Let the pass that the event started finish.
   await new Promise((resolve) => setTimeout(resolve, 300))
   expect(writes).toEqual(['POST'])
