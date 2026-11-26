@@ -176,10 +176,11 @@ test('/model switches the session model from the next step, /model-variant its t
   const thread = await newThread(channelId, 'Model thread')
   const user = discord.thread(thread.id).user(TEST_USER_ID)
   await user.runSlashCommand({ name: 'model' })
-  expect(await pick({ channelId: thread.id, prefix: 'model:', value: 'deterministic-provider' })).toMatchInlineSnapshot(`
+  // OpenCode 2.2 renamed its "OpenCode Zen" provider to "OpenCode".
+  expect((await pick({ channelId: thread.id, prefix: 'model:', value: 'deterministic-provider' })).map((name) => name.replace(/^OpenCode Zen$/, 'OpenCode'))).toMatchInlineSnapshot(`
     [
       "Deterministic Provider",
-      "OpenCode Zen",
+      "OpenCode",
     ]
   `)
   expect(await pick({ channelId: thread.id, prefix: 'model:', value: 'deterministic-thinker' })).toMatchInlineSnapshot(`
@@ -445,7 +446,8 @@ test('/<agent>-agent variant: sets the thinking level with the agent, per sessio
     }
   `)
   const messages = await discord.channel(channelId).getMessages()
-  expect(messages.at(-2)?.content).toMatchInlineSnapshot(`
+  // The reply, not the thread starter: their order differs between OpenCode versions.
+  expect(messages.find((message) => message.content.startsWith('Switched to **build** agent for this channel'))?.content).toMatchInlineSnapshot(`
     "Switched to **build** agent for this channel
     Model: \`deterministic-provider/deterministic-v2 (fast)\`
     All new sessions will use this agent.
