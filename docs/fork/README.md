@@ -59,6 +59,8 @@ cd kimaki && env -u KIMAKI_DATA_DIR -u KIMAKI_LOCK_PORT -u KIMAKI_WHISPER_URL \
   GIT_CONFIG_GLOBAL=/tmp/test-gitconfig KIMAKI_TEST_WORKERS=3 pnpm run test --run
 ```
 
+Without `KIMAKI_TEST_OPENCODE_BIN` the tests use the OpenCode pinned in `node_modules` (2.0.x). The machines run 2.2.x, so gate a rollout on that binary too: set `KIMAKI_TEST_OPENCODE_BIN` to an OpenCode 2.2 binary and run the suite again. The 2.2 run found the hub icon crash that the pinned version could not show. With four or more workers, the coordinator warmup, catalog refresh and queue edit tests can time out; rerun those files with `KIMAKI_TEST_WORKERS=1` before treating them as failures.
+
 The normal fork maintenance gate includes Vocorum Steps. From `kimaki/`, build with `pnpm run build` and run the isolated suite above. To check the recorder, client selection and Discord's transient thinking lines on their own, use `pnpm exec vitest run src/workspace-steps.test.ts src/workspace-steps.e2e.test.ts src/thinking-status.test.ts src/thinking-status.e2e.test.ts` in the same isolated environment.
 
 The Steps tests use invented events and disposable peers. They check replay without duplicates, root/child scoping, and persistence after the debug journal is truncated. Only a gateway that confirms the Vocorum machine API at startup creates `workspace-steps.sqlite`; direct Discord and an ordinary custom gateway keep their existing behaviour. Thinking records contain timings; tool records contain names, public display labels and outcomes. The ordinary event journal is a separate debug file and is not a source for Steps history.
