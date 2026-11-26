@@ -10,6 +10,7 @@
 // server is the guild most project channels belong to. Hashes are sha256 hex, first 32.
 
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { createClient } from '@libsql/client'
 
@@ -40,7 +41,16 @@ export function hubBaseUrl({ restUrl, token }: { restUrl: string | null | undefi
 // project channels, from the first data dir that has one.
 export async function discordSource(dataDirs: readonly string[]): Promise<{ token: string; guildId: string | null } | null> {
   for (const dir of [...new Set(dataDirs.map((d) => path.resolve(d)))]) {
-    const client = createClient({ url: `file:${path.join(dir, 'kimaki.db')}` })
+    // A hub-only machine has no Discord bot: opening a missing database would create
+    // one, or throw (and end the process) when its directory is missing too.
+    const file = path.join(dir, 'kimaki.db')
+    if (!fs.existsSync(file)) continue
+    let client: ReturnType<typeof createClient>
+    try {
+      client = createClient({ url: `file:${file}` })
+    } catch {
+      continue
+    }
     const found = await (async () => {
       const token = (await client.execute("SELECT token FROM bot_tokens WHERE bot_mode = 'self_hosted' ORDER BY last_used_at DESC LIMIT 1")).rows[0]?.['token']
       if (typeof token !== 'string' || !token) return null
