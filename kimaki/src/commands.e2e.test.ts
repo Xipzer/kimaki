@@ -69,7 +69,8 @@ afterAll(async () => {
 })
 
 test('the bot registers exactly the static and catalog commands in the guild', async () => {
-  const commands = await twin.discord.getRegisteredCommands()
+  // OpenCode 2.2 ships the browser skill and the goal command itself.
+  const commands = (await twin.discord.getRegisteredCommands()).filter((command) => !['browser-skill', 'goal-cmd'].includes(command.name))
   expect(commands.map((command) => `/${command.name}: ${command.description}`)).toMatchInlineSnapshot(`
     [
       "/abort: Stop the current run and clear the queue",
