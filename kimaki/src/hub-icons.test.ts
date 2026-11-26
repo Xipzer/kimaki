@@ -1,5 +1,7 @@
+import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import path from 'node:path'
 import { expect, test } from 'vitest'
 
 import { openDb } from './db.ts'
@@ -78,4 +80,12 @@ test('syncHubIcons uploads the bot avatar and main server icon once, and never s
   } finally {
     server.close()
   }
+})
+
+test('syncHubIcons on a machine without a Discord bot uploads nothing and creates no database', async () => {
+  const hubDir = tempDataDir()
+  const missing = path.join(hubDir, 'no-discord-bot-here')
+  expect(await syncHubIcons({ hubUrl: 'http://127.0.0.1:9', hubToken: 'id:secret', dataDirs: [hubDir, missing] })).toEqual([])
+  expect(fs.existsSync(path.join(hubDir, 'kimaki.db'))).toBe(false)
+  expect(fs.existsSync(missing)).toBe(false)
 })
