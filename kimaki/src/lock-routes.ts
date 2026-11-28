@@ -29,7 +29,7 @@ import { channelForDirectory, channelForSession, fork, resume, sessionCwd } from
 import { createSleep, sleepsWarm } from './sleeps.ts'
 import { conversationTyping, isBusy, turnTexted, workersTyping } from './thread-reducer.ts'
 import { worktreeName } from './worktrees.ts'
-import { boardInput } from './workspace-board.ts'
+import { boardInput, chooseInput } from './workspace-board.ts'
 
 type LockRoute<S extends z.ZodType, R> = {
   input: S
@@ -331,6 +331,7 @@ const loginField = z.string({ error: 'Login fields must be non-empty strings' })
 export const lockRoutes = {
   panel: route({ input: boardInput, run: (bot, input) => bot.features.boards.change(bot, input) }),
   'panel.pull': route({ input: z.object({ sessionId: text('sessionId') }).strict(), run: (bot, { sessionId }) => bot.features.boards.pull(bot, sessionId) }),
+  'panel.choose': route({ input: chooseInput, run: (bot, input) => bot.features.boards.choose(bot, input) }),
   'panel.copy': route({ input: z.object({ sessionId: text('sessionId') }).strict(), run: (bot, { sessionId }) => bot.features.boards.copy(bot, sessionId) }),
   send: route({
     input: sendRoute,
