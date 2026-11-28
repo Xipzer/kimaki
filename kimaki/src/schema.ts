@@ -196,6 +196,8 @@ export const workspace_boards = s.sqliteTable('workspace_boards', {
   create_nonce: s.text(), create_version: s.integer(),
   title: s.text(), body: s.text(), bound_file: s.text(), bound_root: s.text(),
   with_todos: s.integer({ mode: 'boolean' }).notNull(), steps: s.text(), todo_at: s.integer().notNull(),
+  // Opt-in automatic files and diff blocks of the project's uncommitted changes (board-changes.ts).
+  with_changes: s.integer({ mode: 'boolean' }).notNull().default(false), changes: s.text(),
 })
 
 export const relations = defineRelations({

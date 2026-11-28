@@ -189,6 +189,10 @@ async function migrateSchema({ client }: { client: Client }): Promise<void> {
   for (const column of ['linked_thread_id', 'linked_machine', 'linked_title']) {
     if (!columns.has(column)) await client.execute(`ALTER TABLE session_links ADD COLUMN ${column} text`)
   }
+  // Fork: opt-in change blocks on Workspace Boards (board-changes.ts).
+  const board = new Set((await client.execute('PRAGMA table_info(workspace_boards)')).rows.map((row) => String(row['name'])))
+  if (!board.has('with_changes')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN with_changes integer DEFAULT false NOT NULL')
+  if (!board.has('changes')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN changes text')
   await client.execute(`PRAGMA user_version = ${DB_VERSION}`)
 }
 
