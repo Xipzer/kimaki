@@ -9,15 +9,16 @@ export function registerPanelCommand(cli: Goke) {
     .option('--title <title>', 'One-line public Board title')
     .option('--markdown <body>', 'Set an authored Markdown body instead of a project-relative .md file')
     .option('--todos', 'Publish subsequent successful root todowrite lists in Steps')
+    .option('--changes', 'Publish the project\'s uncommitted changes as files and diff blocks under Changes')
     .action(async (operation, slot, file, options) => {
       if (slot !== 'board') fail(new Error('Only slot board is supported.'))
       if (operation !== 'set' && operation !== 'bind' && operation !== 'clear') fail(new Error('Use panel set|bind|clear board.'))
       const target = targetOrEnv(options.session)
       if (!target.threadId && !target.sessionId) fail(new Error('Pass --session <root session or thread> outside an agent shell.'))
       const scope = { ...target, slot: 'board' as const, callerSessionId: process.env['OPENCODE_SESSION_ID'] || undefined }
-      if (operation === 'clear' && (file || options.title || options.markdown !== undefined || options.todos)) fail(new Error('Clear does not take content options.'))
+      if (operation === 'clear' && (file || options.title || options.markdown !== undefined || options.todos || options.changes)) fail(new Error('Clear does not take content options.'))
       if (operation === 'bind' && (!file || options.markdown !== undefined)) fail(new Error('Bind needs one project-relative .md file.'))
-      const author = { title: options.title, todos: options.todos }
+      const author = { title: options.title, todos: options.todos, changes: options.changes }
       const input = operation === 'clear' ? { ...scope, op: operation } as const
         : operation === 'bind' ? { ...scope, ...author, op: operation, file: file! } as const
         : { ...scope, ...author, op: operation, file, markdown: options.markdown } as const
