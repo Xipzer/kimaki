@@ -261,6 +261,7 @@ test('CLI help documents the supported P7 commands', async () => {
         --title <title>                 One-line public Board title
         --markdown <body>               Set an authored Markdown body instead of a project-relative .md file
         --todos                         Publish subsequent successful root todowrite lists in Steps
+        --changes                       Publish the project's uncommitted changes as files and diff blocks under Changes
 
       login <provider>                  Connect a provider using OpenCode integration credentials
         --data-dir <path>               Data directory (default: ~/.kimaki)
