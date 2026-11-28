@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum src/board-blocks.ts (363569cc), the shared
+// Fork: copied unchanged from public Vocorum src/board-blocks.ts (3b8c7577), the shared
 // validator for typed Board blocks. Keep it identical so Kimaki and the hub agree; the
 // contract is Vocorum docs/workspace-board-blocks.md.
 
@@ -196,7 +196,7 @@ function validate(kind: Kind, v: Obj): Block {
       const n = series[0]!.values.length
       if (series.some((s) => s.values.length !== n)) fail('every series needs the same number of values')
       // Labels name every point, or only the first and the last.
-      const labels = v.labels === undefined ? [] : list(v.labels, n, 'labels', 2).map((l) => text(l, CAPS.chartLabel, 'label'))
+      const labels = v.labels === undefined ? [] : list(v.labels, n, 'labels', 0).map((l) => text(l, CAPS.chartLabel, 'label'))
       if (labels.length && labels.length !== 2 && labels.length !== n) fail('labels must name every point, or the first and last')
       return { kind, ...common, type: pick(v.type, ['bar', 'line'] as const, 'type', 'bar'), labels, series, unit: opt(v.unit, 12, 'unit') }
     }
