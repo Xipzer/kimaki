@@ -46,7 +46,45 @@ test('only a bounded, visible, single-link UTF-8 file in the project may be read
 test('Steps accepts only the whole public todo list and leaves other sections alone', () => {
   const body = '## Now\nReady\n\n## Steps\nold\n\n## Facts\nCount: 2'
   const todos = [{ content: 'Label pots', status: 'completed', priority: 'high', extra: 'omitted' }]
-  expect(boardWithSteps(body, publicTodoSteps({ todos }))).toBe('## Now\nReady\n\n## Steps\n- [x] Label pots\n\n## Facts\nCount: 2')
+  expect(boardWithSteps(body, publicTodoSteps({ todos }))).toBe('## Now\nReady\n\n## Steps\n```board:steps\n{"id":"steps","items":[{"label":"Label pots","outcome":"done"}]}\n```\n\n## Facts\nCount: 2')
+  const many = [{ content: 'Write it', status: 'in_progress' }, { content: 'Check it', status: 'in_progress' }, { content: 'Ship it', status: 'pending' }]
+  expect(publicTodoSteps({ todos: many })).toBe('```board:steps\n{"id":"steps","items":[{"label":"Write it","outcome":"running","active":true},{"label":"Check it","outcome":"running"},{"label":"Ship it","outcome":"pending"}]}\n```')
+  const long = Array.from({ length: 45 }, (_, i) => ({ content: `Step ${i}`, status: i < 10 ? 'completed' : 'pending' }))
+  const kept = JSON.parse(publicTodoSteps({ todos: long })!.split('\n')[1]!).items as Array<{ label: string }>
+  expect([kept.length, kept[0]!.label]).toEqual([40, 'Step 5'])
   expect(publicTodoSteps({ todos: [...todos, { content: 'Password: fixture', status: 'pending' }] })).toBeNull()
   expect(boardWithSteps(body, null)).toBe(body)
+})
+
+test('typed blocks are written in the hub canonical form; a bad block stays text and is reported', () => {
+  const body = ['## Checks', '```board:status', '{ "items": [ { "label": "Typecheck", "value": 1, "tone": "ok" } ] }', '```', '', '```board:status', '{"items":[],"colour":"red"}', '```', '', '```board:nope', '{}', '```'].join('\n')
+  const doc = renderBoard('Blocks', body, 1)
+  if (doc instanceof Error) throw doc
+  expect(doc.body).toBe(['## Checks', '```board:status', '{"items":[{"label":"Typecheck","value":"1","tone":"ok"}]}', '```', '', '```board:status', '{"items":[],"colour":"red"}', '```', '', '```board:nope', '{}', '```'].join('\n'))
+  expect(doc.notes).toEqual([
+    'Block 2 (board:status) is shown as text: The status block did not validate: status has an unknown field "colour".',
+    'Block 3 (board:nope) is shown as text: Unknown block "nope".',
+  ])
+  // Preparing again changes nothing, so the owner and its peers compute the same digest.
+  expect(renderBoard('Blocks', doc.body, 1)).toMatchObject({ body: doc.body, digest: doc.digest })
+})
+
+test('a secret in one block redacts that block and never refuses the Board', () => {
+  const log = '```board:log\n' + JSON.stringify({ id: 'build', lines: ['compiled', 'export API_TOKEN=fixture-not-real', 'done'] }) + '\n```'
+  const diff = '```board:diff\n' + JSON.stringify({ path: 'a.ts', patch: '@@ -1 +1 @@\n-old\n+const key = "' + 'sk-' + 'x'.repeat(24) + '"' }) + '\n```'
+  const escaped = '```board:status\n{"items":[{"label":"Key","value":"\\u0041KIA' + 'A'.repeat(16) + '"}]}\n```'
+  const doc = renderBoard('Secrets', `## Now\nBuilding\n${log}\n${diff}\n${escaped}`, 1)
+  if (doc instanceof Error) throw doc
+  expect(doc.body).toContain('{"id":"build","redacted":true,"lines":["compiled","[redacted]","done"]}')
+  expect(doc.body).toContain('"patch":"@@ -1 +1 @@\\n-old\\n+[redacted]"')
+  expect(doc.body).toContain('{"redacted":true,"items":[{"label":"Key","value":"[redacted]"}]}')
+  expect(doc.notes).toEqual([1, 2, 3].map((n) => `Block ${n} (board:${['log', 'diff', 'status'][n - 1]}) had a secret; that part shows as [redacted].`))
+  expect(renderBoard('Secrets', 'Password: fixture', 1)).toBeInstanceOf(Error) // the author's own prose is still refused
+})
+
+test('only 40 blocks draw and ids are unique, in the hub order', () => {
+  const block = (id: string) => '```board:status\n{"id":"' + id + '","items":[{"label":"a","value":"b"}]}\n```'
+  const doc = renderBoard('Many', [block('same'), block('same'), ...Array.from({ length: 40 }, (_, i) => block(`b${i}`))].join('\n'), 1)
+  if (doc instanceof Error) throw doc
+  expect(doc.notes).toEqual(['Block 2 (board:status) is shown as text: Another block already uses id "same".', 'Block 42 (board:status) is shown as text: Only 40 blocks are drawn per board.'])
 })
