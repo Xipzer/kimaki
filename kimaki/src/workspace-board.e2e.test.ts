@@ -145,8 +145,9 @@ test('only the owning root publishes, locked threads remain read-only, and a mis
 test('the registered tool and opted-in native todo list publish inside their existing deterministic turn', async () => {
   const id = threads[3], session = sessions[3]!, marker = 'greenhouse tool fixture'
   server.model.matchers.push(...scriptedTurn({ marker, steps:[
-    {id:'call_greenhouse_publish',tool:'kimaki_panel',input:{slot:'board',title,markdown,todos:true}},
+    {id:'call_greenhouse_publish',tool:'kimaki_panel',input:{slot:'board',title,markdown,todos:true,tests:true}},
     {id:'call_greenhouse_todo',tool:'todowrite',input:{todos:[{content:'Label pots',status:'completed',priority:'medium'},{content:'Water trays',status:'pending',priority:'low'}]}},
+    {id:'call_greenhouse_tests',tool:'shell',input:{command:"printf ' FAIL  trays.test.ts > waters every tray\\nAssertionError: expected 3 to be 4\\n      Tests  1 failed | 2 passed (3)\\n' # vitest",description:'Run the tray tests'}},
   ],finalText:'Greenhouse ready.' }))
   const client = await server.client()
   await client.session.prompt({sessionID:session,text:marker})
@@ -154,6 +155,7 @@ test('the registered tool and opted-in native todo list publish inside their exi
   expect(await bytes((await carriers(a,id))[0]!)).toBe(await fixture())
   await expect.poll(async () => (await client.message.list({sessionID:session})).data.some(m => m.type==='assistant' && m.content.some(p => p.type==='text' && p.text.includes('Greenhouse ready.'))), {timeout:10_000}).toBe(true)
   await expect.poll(async () => bytes((await carriers(b,id))[0]!), {timeout:17_000,interval:250}).toContain('## Steps\n```board:steps\n{"id":"steps","items":[{"label":"Label pots","outcome":"done"},{"label":"Water trays","outcome":"pending"}]}\n```')
+  await expect.poll(async () => bytes((await carriers(b,id))[0]!), {timeout:17_000,interval:250}).toContain('## Tests\n```board:tests\n{"id":"tests","passed":2,"failed":1,"skipped":0,"command":"printf \' FAIL trays.test.ts > waters every tray\\\\nAssertionError: expected 3 to be 4\\\\n Tests 1 failed | 2 passed (3)\\\\n\' # vitest","failures":[{"name":"trays.test.ts > waters every tray","message":"AssertionError: expected 3 to be 4"}]}\n```')
   expect((await client.message.list({sessionID:session})).data.filter(m => m.type==='user')).toHaveLength(1)
 }, 35_000)
 

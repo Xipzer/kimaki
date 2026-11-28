@@ -198,6 +198,8 @@ export const workspace_boards = s.sqliteTable('workspace_boards', {
   with_todos: s.integer({ mode: 'boolean' }).notNull(), steps: s.text(), todo_at: s.integer().notNull(),
   // Opt-in automatic files and diff blocks of the project's uncommitted changes (board-changes.ts).
   with_changes: s.integer({ mode: 'boolean' }).notNull().default(false), changes: s.text(),
+  // Opt-in automatic tests block of the last test command (board-tests.ts).
+  with_tests: s.integer({ mode: 'boolean' }).notNull().default(false), tests: s.text(),
 })
 
 export const relations = defineRelations({

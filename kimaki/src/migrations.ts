@@ -193,6 +193,8 @@ async function migrateSchema({ client }: { client: Client }): Promise<void> {
   const board = new Set((await client.execute('PRAGMA table_info(workspace_boards)')).rows.map((row) => String(row['name'])))
   if (!board.has('with_changes')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN with_changes integer DEFAULT false NOT NULL')
   if (!board.has('changes')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN changes text')
+  if (!board.has('with_tests')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN with_tests integer DEFAULT false NOT NULL')
+  if (!board.has('tests')) await client.execute('ALTER TABLE workspace_boards ADD COLUMN tests text')
   await client.execute(`PRAGMA user_version = ${DB_VERSION}`)
 }
 
