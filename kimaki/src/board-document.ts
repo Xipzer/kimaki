@@ -140,8 +140,12 @@ export function publicTodoSteps(input: unknown): string | null {
 }
 
 export function boardWithSteps(body: string, steps: string | null) {
+  return boardWithSection(body, 'Steps', steps)
+}
+
+// On opt-in Kimaki owns only its level-two section (Steps, Changes), never the bound source file.
+export function boardWithSection(body: string, heading: string, steps: string | null) {
   if (steps === null) return body
-  // On opt-in Kimaki owns only the level-two Steps section, never the bound source file.
   const lines = body.split('\n')
   let fence = '', i = -1, end = lines.length
   for (const [n, line] of lines.entries()) {
@@ -151,10 +155,10 @@ export function boardWithSteps(body: string, steps: string | null) {
       continue
     }
     if (run) { fence = run[1]!; continue }
-    if (i < 0 && /^ {0,3}##\s+Steps(?:\s+#+)?\s*$/i.test(line)) i = n
+    if (i < 0 && new RegExp(`^ {0,3}##\\s+${heading}(?:\\s+#+)?\\s*$`, 'i').test(line)) i = n
     else if (i >= 0 && /^ {0,3}#{1,2}\s/.test(line)) { end = n; break }
   }
-  const section = steps ? ['## Steps', steps, ''] : []
+  const section = steps ? [`## ${heading}`, steps, ''] : []
   if (i < 0) return steps ? `${body.trimEnd()}\n\n${section.join('\n')}` : body
   return [...lines.slice(0, i), ...section, ...lines.slice(end)].join('\n')
 }

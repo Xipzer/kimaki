@@ -9,7 +9,8 @@ import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, Routes, type ThreadC
 import { z } from 'zod'
 import type { V2Event } from '@opencode/client'
 import { oc, projectOf, readMarker, type Bot } from './bot.ts'
-import { BOARD_LIMIT, BOARD_NAME, boardError, boardWithSteps, publicTodoSteps, readBoardFile, renderBoard } from './board-document.ts'
+import { BOARD_LIMIT, BOARD_NAME, boardError, boardWithSection, boardWithSteps, publicTodoSteps, readBoardFile, renderBoard } from './board-document.ts'
+import { changeBlocks } from './board-changes.ts'
 import { workspace_boards as table } from './schema.ts'
 import { createLogger } from './logger.ts'
 import { fileEditTool, extractEditedFiles } from './file-edit-log.ts'
@@ -20,7 +21,7 @@ type Target = { thread: ThreadChannel; session: string; project: string; owner: 
 const id = z.string().min(1).max(160)
 const common = { slot: z.literal('board'), sessionId: id.optional(), threadId: z.string().regex(/^\d{1,20}$/).optional(), callerSessionId: id.optional() }
 const source = z.string().min(1).max(512)
-const options = { title: z.string().min(1).max(120).optional(), todos: z.boolean().optional() }
+const options = { title: z.string().min(1).max(120).optional(), todos: z.boolean().optional(), changes: z.boolean().optional() }
 export const boardInput = z.discriminatedUnion('op', [
   z.object({ ...common, ...options, op: z.literal('set'), markdown: z.string().max(BOARD_LIMIT).optional(), file: source.optional() }).strict(),
   z.object({ ...common, ...options, op: z.literal('bind'), file: source }).strict(),
@@ -62,7 +63,7 @@ async function peerCall(dir: string, route: 'panel.pull' | 'panel.copy', session
   } catch { return null }
 }
 
-const blank = (t: Target): Row => ({ thread_id: t.thread.id, session_id: t.session, version: 0, digest: null, message_id: null, attachment_id: null, create_nonce: null, create_version: null, applied: 0, title: null, body: null, bound_root: null, bound_file: null, with_todos: false, steps: null, todo_at: 0 })
+const blank = (t: Target): Row => ({ thread_id: t.thread.id, session_id: t.session, version: 0, digest: null, message_id: null, attachment_id: null, create_nonce: null, create_version: null, applied: 0, title: null, body: null, bound_root: null, bound_file: null, with_todos: false, steps: null, todo_at: 0, with_changes: false, changes: null })
 const delivery = ({ version, message_id, attachment_id, create_nonce, create_version, applied }: Row) => ({ version, message_id, attachment_id, create_nonce, create_version, applied })
 const load = async (bot: Bot, t: Target) => (await bot.db.select().from(table).where(eq(table.thread_id, t.thread.id)))[0] ?? blank(t)
 const save = (bot: Bot, row: Row) => bot.db.insert(table).values(row).onConflictDoUpdate({ target: table.thread_id, set: row })
@@ -127,6 +128,16 @@ async function display(bot: Bot, t: Target, row: Row, text: string | null, pin: 
   return row.message_id
 }
 
+// The published body: the author's Markdown plus the sections Kimaki owns on opt-in.
+const composed = (row: Row) => row.body === null ? null : boardWithSection(boardWithSteps(row.body, row.steps), 'Changes', row.with_changes ? row.changes : null)
+// Refresh the Changes section within what the rest of the Board leaves of the 16 KiB.
+async function refreshChanges(project: string, row: Row) {
+  if (!row.with_changes || row.body === null) return
+  const rest = Buffer.byteLength(boardWithSteps(row.body, row.steps)) + Buffer.byteLength(row.title ?? '') + 120
+  const blocks = await changeBlocks(project, Math.min(8 * 1024, BOARD_LIMIT - rest))
+  if (blocks !== null) row.changes = blocks
+}
+
 export type WorkspaceBoards = ReturnType<typeof createWorkspaceBoards>
 export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean; delayMs?: number }) {
   let closed = false
@@ -147,14 +158,14 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       return fn(t)
     })
   }
-  type Watch = { session: string; file: string | null; root: string | null; todos: boolean; timer?: ReturnType<typeof setTimeout>; watcher?: fs.FSWatcher; pending?: { value: string; at: number }; calls: Map<string, { tool: string; steps?: string; edited?: boolean }> }
+  type Watch = { session: string; file: string | null; root: string | null; todos: boolean; changes: boolean; timer?: ReturnType<typeof setTimeout>; watcher?: fs.FSWatcher; pending?: { value: string; at: number }; calls: Map<string, { tool: string; steps?: string; edited?: boolean }> }
   const watches = new Map<string, Watch>()
   const disarm = (thread: string) => {
     const w = watches.get(thread)
     if (w) { w.watcher?.close(); clearTimeout(w.timer); watches.delete(thread) }
   }
   async function publish(bot: Bot, t: Target, row: Row, prior: Row): Promise<Result | Error> {
-    const body = row.body === null ? null : boardWithSteps(row.body, row.steps)
+    const body = composed(row)
     const probe = body === null ? null : renderBoard(row.title!, body, prior.version || 1)
     if (probe instanceof Error) return probe
     row.digest = probe?.digest ?? null
@@ -191,7 +202,8 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
           row.body = safe.body
         }
         if (row.with_todos && w.pending && w.pending.at >= row.todo_at) { row.steps = w.pending.value; row.todo_at = w.pending.at; delete w.pending }
-        if (row.body === old.body && row.steps === old.steps && row.todo_at === old.todo_at && row.applied === row.version) return
+        await refreshChanges(t.project, row)
+        if (row.body === old.body && row.steps === old.steps && row.todo_at === old.todo_at && row.changes === old.changes && row.applied === row.version) return
         const r = await publish(bot, t, row, old)
         if (r instanceof Error || r.peersPending) log.warn('A bound Board update was not fully delivered; retry the Board command.')
         else if (r.notes) log.warn(`Bound Board blocks: ${r.notes.join(' ')}`)
@@ -201,10 +213,10 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
   }
   function arm(bot: Bot, row: Row) {
     const id = row.thread_id, prev = watches.get(id)
-    if (prev && row.body !== null && prev.session === row.session_id && prev.root === row.bound_root && prev.file === row.bound_file && prev.todos === row.with_todos) return
+    if (prev && row.body !== null && prev.session === row.session_id && prev.root === row.bound_root && prev.file === row.bound_file && prev.todos === row.with_todos && prev.changes === row.with_changes) return
     disarm(id)
-    if (closed || !row.body || (!row.bound_file && !row.with_todos)) return
-    const w: Watch = { session: row.session_id, root: row.bound_root, file: row.bound_file, todos: row.with_todos, calls: new Map() }
+    if (closed || !row.body || (!row.bound_file && !row.with_todos && !row.with_changes)) return
+    const w: Watch = { session: row.session_id, root: row.bound_root, file: row.bound_file, todos: row.with_todos, changes: row.with_changes, calls: new Map() }
     watches.set(id, w)
     if (w.file && w.root) {
       const file = path.join(w.root, w.file)
@@ -219,10 +231,12 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     if (!watches.size || !('sessionID' in e.data)) return
     const session = e.data.sessionID, thread = bot.store.getState().sessionThreads[session], w = thread && watches.get(thread)
     if (!w || w.session !== session || bot.store.getState().roots[thread] !== session) return
+    // A turn's end catches changes made by shell commands too.
+    if (w.changes && (e.type === 'session.execution.succeeded' || e.type === 'session.execution.failed' || e.type === 'session.execution.interrupted')) return schedule(bot, thread, w)
     if (e.type !== 'session.tool.input.started' && e.type !== 'session.tool.called' && e.type !== 'session.tool.success' && e.type !== 'session.tool.failed') return
     const key = `${e.data.assistantMessageID}:${e.data.id}`
     if (e.type === 'session.tool.input.started') {
-      if ((w.todos && e.data.name === 'todowrite') || (w.file && fileEditTool(e.data.name))) {
+      if ((w.todos && e.data.name === 'todowrite') || ((w.file || w.changes) && fileEditTool(e.data.name))) {
         if (w.calls.size >= 128) w.calls.delete(w.calls.keys().next().value!)
         w.calls.set(key, { tool: e.data.name })
       }
@@ -232,6 +246,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     if (!call) return
     if (e.type === 'session.tool.called') {
       if (call.tool === 'todowrite') call.steps = publicTodoSteps(e.data.input) ?? undefined
+      else if (w.changes) call.edited = true
       else if (w.file && w.root && e.location) call.edited = extractEditedFiles({ tool: call.tool, input: e.data.input, directory: e.location.directory }).includes(path.join(w.root, w.file))
       return
     }
@@ -244,7 +259,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     async start(bot: Bot) {
       const off = bot.opencode.subscribe(e => observe(bot, e))
       for (const row of await bot.db.select().from(table)) {
-        if (!row.body || (!row.bound_file && !row.with_todos)) continue
+        if (!row.body || (!row.bound_file && !row.with_todos && !row.with_changes)) continue
         arm(bot, row)
       }
       return async () => { closed = true; off(); for (const id of watches.keys()) disarm(id); await Promise.allSettled([...chain.values()]) }
@@ -266,6 +281,8 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
           row.body = safe.body
           row.with_todos = input.todos === true
           if (row.with_todos && old.session_id === t.session) { row.steps = old.steps; row.todo_at = old.todo_at }
+          row.with_changes = input.changes === true
+          await refreshChanges(t.project, row)
         }
         return publish(bot, t, row, old)
       })
@@ -275,7 +292,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       if (t instanceof Error) return t
       const row = await load(bot, t)
       if (!row.version || row.applied !== row.version || row.session_id !== sessionId) return boardError('No confirmed published Board for this session. Retry the owning command.')
-      return { v: row.version, doc: row.body === null ? null : { title: row.title!, markdown: boardWithSteps(row.body, row.steps) } }
+      return { v: row.version, doc: row.body === null ? null : { title: row.title!, markdown: composed(row)! } }
     },
     async copy(bot: Bot, sessionId: string) {
       return inThread(bot, { sessionId }, true, async t => {
