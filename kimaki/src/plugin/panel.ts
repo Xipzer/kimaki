@@ -15,7 +15,15 @@ export function panelAddress(session: { parentID?: string | null; metadata?: { r
 export async function registerPanel(ctx: Plugin.Context) {
   await ctx.tool.transform(editor => editor.add({
     name: 'kimaki_panel', options: { codemode: false },
-    description: 'Explicitly publish a public Workspace Board to this thread on both transports. Provide markdown to set it once, a project-relative .md file to bind, or clear:true to remove it. Only opt in to todos if the root task list is public.',
+    description: [
+      'Explicitly publish a public Workspace Board to this thread on both transports. Provide markdown to set it once, a project-relative .md file to bind, or clear:true to remove it. Only opt in to todos if the root task list is public (they then show as a steps block under ## Steps).',
+      'Besides Markdown, the Board can hold typed blocks that Vocorum draws as components: a fence whose opening line is exactly ```board:<kind> and whose body is one strict JSON object (no comments, no unknown fields). Every block takes optional id (1-32 of A-Z a-z 0-9 - _, unique, stable across versions) and redacted:true. Kinds:',
+      'step {label, state?: pending|running|done|failed|skipped, tool?, started?, ended?, detail?}; steps {items:[{label, tool?, outcome?, started?, ended?, active?}]} (max 40, one active); status {items:[{label, value, tone?: ok|warn|bad|info|muted}]} (max 12); progress {items:[{label, value, max, detail?}]} (max 6);',
+      'files {items:[{path, change?: A|M|D|R, from?, add?, del?}]} (max 60); diff {path, patch? | add?/del? | file?, summary?} (patch max 12000 chars, 400 lines); tests {passed, failed, skipped?, ms?, command?, failures?:[{name, message?}], file?};',
+      'table {columns, rows} (max 8 columns, 100 rows; cells text, number or null); chart {type?: bar|line, series:[{name, values}], labels?, unit?} (max 3 series, 2-60 values); image {file, alt, caption?}; preview {title, url? (https), shots?, note?}; log {lines, title?, total?, file?} (max 200 lines); actions {prompt?, options:[{id, label, send, style?}]} (buttons not clickable yet).',
+      'Times are ISO 8601 with a zone. file, shots and image.file name an attachment already in this thread (no paths or URLs): upload a long diff, log or screenshot first and reference it, with only a summary or the last lines in the block. The whole Board must stay under 16 KiB.',
+      'A block that does not validate is shown as its text, and the reply lists why so you can fix it. A secret inside a block is replaced by [redacted]. Publish at most every 10 seconds; Discord readers see the same file as text.',
+    ].join(' '),
     input: { type: 'object', required: ['slot'], additionalProperties: false, properties: {
       slot: { type: 'string', enum: ['board'] }, title: { type: 'string' }, markdown: { type: 'string' }, file: { type: 'string' }, clear: { type: 'boolean' }, todos: { type: 'boolean' },
     } },
@@ -36,7 +44,8 @@ export async function registerPanel(ctx: Plugin.Context) {
       const receipt = await res?.json().catch(() => null)
       if (!receipt || typeof receipt !== 'object') return { content: 'Board publication not confirmed. Retry the same call.' }
       if (!res?.ok || !('v' in receipt) || typeof receipt.v !== 'number') return { content: 'error' in receipt && typeof receipt.error === 'string' ? receipt.error : 'Board publication not confirmed. Retry the same call.' }
-      return { content: `Board v${receipt.v}${op === 'clear' ? ' cleared' : ' published'}.${'peersPending' in receipt && receipt.peersPending ? ' Peer copy pending; retry the same call.' : ''}` }
+      const notes = 'notes' in receipt && Array.isArray(receipt.notes) ? receipt.notes.filter((n): n is string => typeof n === 'string') : []
+      return { content: `Board v${receipt.v}${op === 'clear' ? ' cleared' : ' published'}.${'peersPending' in receipt && receipt.peersPending ? ' Peer copy pending; retry the same call.' : ''}${notes.length ? `\n${notes.join('\n')}` : ''}` }
     },
   }))
 }
