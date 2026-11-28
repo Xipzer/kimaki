@@ -153,7 +153,7 @@ test('the registered tool and opted-in native todo list publish inside their exi
   await expect.poll(async () => (await carriers(b,id)).length, {timeout:15_000}).toBe(1)
   expect(await bytes((await carriers(a,id))[0]!)).toBe(await fixture())
   await expect.poll(async () => (await client.message.list({sessionID:session})).data.some(m => m.type==='assistant' && m.content.some(p => p.type==='text' && p.text.includes('Greenhouse ready.'))), {timeout:10_000}).toBe(true)
-  await expect.poll(async () => bytes((await carriers(b,id))[0]!), {timeout:17_000,interval:250}).toContain('## Steps\n- [x] Label pots\n- [ ] Water trays')
+  await expect.poll(async () => bytes((await carriers(b,id))[0]!), {timeout:17_000,interval:250}).toContain('## Steps\n```board:steps\n{"id":"steps","items":[{"label":"Label pots","outcome":"done"},{"label":"Water trays","outcome":"pending"}]}\n```')
   expect((await client.message.list({sessionID:session})).data.filter(m => m.type==='user')).toHaveLength(1)
 }, 35_000)
 
