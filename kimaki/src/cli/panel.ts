@@ -10,6 +10,7 @@ export function registerPanelCommand(cli: Goke) {
     .option('--markdown <body>', 'Set an authored Markdown body instead of a project-relative .md file')
     .option('--todos', 'Publish subsequent successful root todowrite lists in Steps')
     .option('--changes', 'Publish the project\'s uncommitted changes as files and diff blocks under Changes')
+    .option('--open', 'Ask desktop Vocorum to open the Board for this version')
     .option('--tests', 'Publish the result of the last test command as a tests block under Tests')
     .action(async (operation, slot, file, options) => {
       if (slot !== 'board') fail(new Error('Only slot board is supported.'))
@@ -17,9 +18,9 @@ export function registerPanelCommand(cli: Goke) {
       const target = targetOrEnv(options.session)
       if (!target.threadId && !target.sessionId) fail(new Error('Pass --session <root session or thread> outside an agent shell.'))
       const scope = { ...target, slot: 'board' as const, callerSessionId: process.env['OPENCODE_SESSION_ID'] || undefined }
-      if (operation === 'clear' && (file || options.title || options.markdown !== undefined || options.todos || options.changes || options.tests)) fail(new Error('Clear does not take content options.'))
+      if (operation === 'clear' && (file || options.title || options.markdown !== undefined || options.todos || options.changes || options.tests || options.open)) fail(new Error('Clear does not take content options.'))
       if (operation === 'bind' && (!file || options.markdown !== undefined)) fail(new Error('Bind needs one project-relative .md file.'))
-      const author = { title: options.title, todos: options.todos, changes: options.changes, tests: options.tests }
+      const author = { title: options.title, todos: options.todos, changes: options.changes, tests: options.tests, open: options.open }
       const input = operation === 'clear' ? { ...scope, op: operation } as const
         : operation === 'bind' ? { ...scope, ...author, op: operation, file: file! } as const
         : { ...scope, ...author, op: operation, file, markdown: options.markdown } as const
