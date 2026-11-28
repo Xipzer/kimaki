@@ -4,9 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { admit, blockText, mapStrings, parseBlock, splitBoard, type Block } from './board-blocks.ts'
 import { ConfigError } from './errors.ts'
 
 export const BOARD_NAME = 'board.panel.md'
+// The hub accepts 64 KiB from Vocorum 363569cc on; an older hub answers 413 above 16 KiB.
+// Raise this once every hub that carries the owner's boards runs that version.
 export const BOARD_LIMIT = 16 * 1024
 export const boardError = (reason: string) => new ConfigError({ reason })
 
@@ -26,16 +29,53 @@ export function publicBoardText(s: string) {
   return !credential.test(s) && !maskedAtHub.test(s) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDFFF]/u.test(s)
 }
 
+const REMOVED = (kind: string) => `_A board:${kind} block was left out because it held a secret._`
+const publicStrings = (block: Block) => { let ok = true; mapStrings(block, (s) => { if (!publicBoardText(s)) ok = false; return s }); return ok }
+// Per line, so one secret in a log or patch does not take the rest with it; a diff line keeps its marker.
+const maskLines = (s: string) => s.split('\n').map((line) => (publicBoardText(line) ? line : line.replace(/^([+\- ]?).*$/s, '$1[redacted]'))).join('\n')
+
+// Typed blocks (Vocorum docs/workspace-board-blocks.md), in the hub's order: parse, mask, admit.
+// A valid block is written in the hub's canonical form, so the stored attachment keeps our bytes.
+// A secret in one block redacts that block (or leaves it out); it never refuses the publish.
+export function prepareBlocks(markdown: string): { body: string; notes: string[] } {
+  const notes: string[] = []
+  const state = { blocks: 0, ids: new Set<string>() }
+  let n = 0
+  const body = splitBoard(markdown).map((segment) => {
+    if (!segment.fence) return segment.text
+    const { kind } = segment.fence, where = `Block ${++n} (board:${kind})`
+    const first = parseBlock(kind, segment.fence.body)
+    if (!('block' in first)) {
+      if (publicBoardText(segment.text)) { notes.push(`${where} is shown as text: ${first.invalid}.`); return segment.text }
+      notes.push(`${where} was left out: it did not validate and held a secret.`)
+      return REMOVED(kind)
+    }
+    let block = first.block
+    if (!publicStrings(block)) {
+      const { kind: _, ...masked } = mapStrings(block, maskLines)
+      const again = parseBlock(kind, JSON.stringify({ ...masked, redacted: true }))
+      if (!('block' in again) || !publicStrings(again.block)) { notes.push(`${where} was left out: it held a secret.`); return REMOVED(kind) }
+      notes.push(`${where} had a secret; that part shows as [redacted].`)
+      block = again.block
+    }
+    const admitted = admit({ block }, state)
+    if (!('block' in admitted)) { notes.push(`${where} is shown as text: ${admitted.invalid}.`); return segment.text }
+    return blockText(admitted.block)
+  }).join('\n')
+  return { body, notes }
+}
+
 export function renderBoard(title: string, markdown: string, v: number) {
   // JSON-quoted strings are YAML scalars and match the hub's canonical attachment bytes.
   if (!title.trim() || title !== title.trim() || Buffer.byteLength(title) > 256 || /[\r\n\t\u0085\u2028\u2029]/.test(title)) return boardError('Use a single-line public title of at most 256 bytes.')
   if (!Number.isSafeInteger(v) || v < 1) return boardError('Invalid Board version.')
-  const body = markdown.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
-  if (!body.trim() || /^---(?:\n|$)/.test(body)) return boardError('Pass the public Markdown body without frontmatter. Kimaki writes the Board header.')
+  const raw = markdown.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  if (!raw.trim() || /^---(?:\n|$)/.test(raw)) return boardError('Pass the public Markdown body without frontmatter. Kimaki writes the Board header.')
+  const { body, notes } = prepareBlocks(raw)
   if (!publicBoardText(title) || !publicBoardText(body)) return boardError('Board contains private credential material or invalid text. Publish a redacted summary.')
   const text = `---\npanel: board\ntitle: ${JSON.stringify(title)}\nv: ${v}\n---\n${body}\n`
-  if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 16 KiB including its UTF-8 header. Shorten the public document.')
-  return { text, body, digest: crypto.createHash('sha256').update(JSON.stringify([title, body])).digest('hex') }
+  if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 16 KiB including its UTF-8 header. Shorten it: attach a long diff, log or image to the thread and reference it from a summary block.')
+  return { text, body, notes, digest: crypto.createHash('sha256').update(JSON.stringify([title, body])).digest('hex') }
 }
 
 export function validBoardPath(file: string) {
@@ -74,16 +114,29 @@ export async function readBoardFile(project: string, file: string, expectedRoot?
   } catch { return failed() }
 }
 
+// Root todos as one `board:steps` block (Vocorum docs/workspace-board-blocks.md, Steps).
+const TODO_OUTCOME: Record<string, 'pending' | 'running' | 'done' | 'skipped'> = { pending: 'pending', in_progress: 'running', completed: 'done', cancelled: 'skipped' }
 export function publicTodoSteps(input: unknown): string | null {
   if (!input || typeof input !== 'object' || !('todos' in input) || !Array.isArray(input.todos) || input.todos.length > 128) return null
-  const lines: string[] = []
+  const items: Array<{ label: string; outcome: string; active?: true }> = []
+  let active = false
   for (const todo of input.todos) {
     if (!todo || typeof todo !== 'object' || typeof todo.content !== 'string' || !todo.content.trim() || todo.content.length > 512 || /[\r\n]/.test(todo.content) || !publicBoardText(todo.content)) return null
-    const mark = ({ pending: ' ', in_progress: ' ', completed: 'x', cancelled: '-' } as Record<string, string>)[String(todo.status)]
-    if (typeof mark !== 'string') return null
-    lines.push(`- [${mark}] ${todo.content.trim()}${todo.status === 'in_progress' ? ' (in progress)' : ''}`)
+    const outcome = TODO_OUTCOME[String(todo.status)]
+    if (!outcome) return null
+    const text = todo.content.trim(), label = text.length > 120 ? `${text.slice(0, 119)}…` : text
+    const first = outcome === 'running' && !active
+    if (first) active = true
+    items.push({ label, outcome, ...(first && { active: true as const }) })
   }
-  return lines.join('\n')
+  if (items.length === 0) return ''
+  // At most 40 steps: finished ones go first.
+  while (items.length > 40) {
+    const i = items.findIndex((item) => item.outcome === 'done' || item.outcome === 'skipped')
+    items.splice(i < 0 ? 40 : i, i < 0 ? items.length - 40 : 1)
+  }
+  const parsed = parseBlock('steps', JSON.stringify({ id: 'steps', items }))
+  return 'block' in parsed ? blockText(parsed.block) : null
 }
 
 export function boardWithSteps(body: string, steps: string | null) {

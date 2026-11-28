@@ -30,7 +30,8 @@ export const boardInput = z.discriminatedUnion('op', [
 type Input = z.infer<typeof boardInput>
 const publicState = z.object({ v: z.number().int().safe().positive(), doc: z.object({ title: z.string().max(120), markdown: z.string().max(BOARD_LIMIT) }).strict().nullable() }).strict()
 type Published = z.infer<typeof publicState>
-type Result = { threadId: string; v: number; messageId: string | null; changed: boolean; peersPending: number }
+// `notes`: typed blocks that show as text, were redacted or were left out (board-document.ts).
+type Result = { threadId: string; v: number; messageId: string | null; changed: boolean; peersPending: number; notes?: string[] }
 
 async function target(bot: Bot, input: { sessionId?: string; threadId?: string; callerSessionId?: string }, replica: boolean): Promise<Target | Error> {
   const { roots, sessionThreads } = bot.store.getState()
@@ -162,13 +163,14 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     if (!Number.isSafeInteger(row.version)) return boardError('Board version limit reached.')
     const doc = body === null ? null : renderBoard(row.title!, body, row.version)
     if (doc instanceof Error) return doc
-    if (!row.version) return { threadId: row.thread_id, v: 0, messageId: null, changed: false, peersPending: 0 }
+    const notes = probe?.notes.length ? { notes: probe.notes } : {}
+    if (!row.version) return { threadId: row.thread_id, v: 0, messageId: null, changed: false, peersPending: 0, ...notes }
     await save(bot, row) // desired version precedes delivery; identical retries repair a partial send
     arm(bot, row)
     const shown = await display(bot, t, row, doc?.text ?? null, pin)
     if (shown instanceof Error) return shown
     const answers = await Promise.all(bot.peerDataDirs.map(dir => peerCall(dir, 'panel.copy', t.session)))
-    return { threadId: row.thread_id, v: row.version, messageId: shown, changed, peersPending: answers.filter(r => !r || typeof r !== 'object' || !('v' in r) || r.v !== row.version).length }
+    return { threadId: row.thread_id, v: row.version, messageId: shown, changed, peersPending: answers.filter(r => !r || typeof r !== 'object' || !('v' in r) || r.v !== row.version).length, ...notes }
   }
   function schedule(bot: Bot, thread: string, w: Watch) {
     if (w.timer || closed) return
@@ -192,6 +194,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
         if (row.body === old.body && row.steps === old.steps && row.todo_at === old.todo_at && row.applied === row.version) return
         const r = await publish(bot, t, row, old)
         if (r instanceof Error || r.peersPending) log.warn('A bound Board update was not fully delivered; retry the Board command.')
+        else if (r.notes) log.warn(`Bound Board blocks: ${r.notes.join(' ')}`)
       })
     }, delayMs)
     w.timer.unref()
