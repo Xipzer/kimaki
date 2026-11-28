@@ -54,6 +54,7 @@ import {
 } from 'discord.js'
 
 import { agentUiRoutes } from './agent-ui.ts'
+import { boardActionRoutes } from './workspace-board.ts'
 import { oc, projectOf, type Bot, type ModelChoice } from './bot.ts'
 import { createLoginRoutes } from './commands/login-commands.ts'
 import { mcpRoutes } from './commands/mcp-commands.ts'
@@ -155,6 +156,7 @@ export function createInteractionRegistry(): InteractionRegistry {
     mcpRoutes,
     taskRoutes,
     agentUiRoutes,
+    boardActionRoutes,
     permissionRoutes,
     createQuestionHandlers(),
     voiceRetryRoutes,

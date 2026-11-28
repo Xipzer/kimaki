@@ -76,7 +76,8 @@ export function prepareBlocks(markdown: string): { body: string; notes: string[]
   return { body, notes }
 }
 
-export function renderBoard(title: string, markdown: string, v: number) {
+// `open`: ask a person's desktop Vocorum to open the Workspace for this version (not in the digest).
+export function renderBoard(title: string, markdown: string, v: number, open = false) {
   // JSON-quoted strings are YAML scalars and match the hub's canonical attachment bytes.
   if (!title.trim() || title !== title.trim() || Buffer.byteLength(title) > 256 || /[\r\n\t\u0085\u2028\u2029]/.test(title)) return boardError('Use a single-line public title of at most 256 bytes.')
   if (!Number.isSafeInteger(v) || v < 1) return boardError('Invalid Board version.')
@@ -84,7 +85,7 @@ export function renderBoard(title: string, markdown: string, v: number) {
   if (!raw.trim() || /^---(?:\n|$)/.test(raw)) return boardError('Pass the public Markdown body without frontmatter. Kimaki writes the Board header.')
   const { body, notes } = prepareBlocks(raw)
   if (!publicBoardText(title) || !publicBoardText(body)) return boardError('Board contains private credential material or invalid text. Publish a redacted summary.')
-  const text = `---\npanel: board\ntitle: ${JSON.stringify(title)}\nv: ${v}\n---\n${body}\n`
+  const text = `---\npanel: board\ntitle: ${JSON.stringify(title)}\nv: ${v}\n${open ? 'open: true\n' : ''}---\n${body}\n`
   if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 16 KiB including its UTF-8 header. Shorten it: attach a long diff, log or image to the thread and reference it from a summary block.')
   return { text, body, notes, digest: crypto.createHash('sha256').update(JSON.stringify([title, body])).digest('hex') }
 }

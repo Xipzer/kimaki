@@ -262,6 +262,7 @@ test('CLI help documents the supported P7 commands', async () => {
         --markdown <body>               Set an authored Markdown body instead of a project-relative .md file
         --todos                         Publish subsequent successful root todowrite lists in Steps
         --changes                       Publish the project's uncommitted changes as files and diff blocks under Changes
+        --open                          Ask desktop Vocorum to open the Board for this version
         --tests                         Publish the result of the last test command as a tests block under Tests
 
       login <provider>                  Connect a provider using OpenCode integration credentials

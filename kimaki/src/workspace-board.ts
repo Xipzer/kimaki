@@ -5,12 +5,15 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
-import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, Routes, type ThreadChannel } from 'discord.js'
+import { ButtonStyle, ComponentType, DiscordAPIError, MessageFlags, RESTJSONErrorCodes, Routes, type ButtonInteraction, type ThreadChannel } from 'discord.js'
 import { z } from 'zod'
 import type { V2Event } from '@opencode/client'
 import { oc, projectOf, readMarker, type Bot } from './bot.ts'
-import { BOARD_LIMIT, BOARD_NAME, boardError, boardWithSection, boardWithSteps, publicTodoSteps, readBoardFile, renderBoard } from './board-document.ts'
+import { BOARD_LIMIT, BOARD_NAME, boardError, boardWithSection, publicBoardText, boardWithSteps, publicTodoSteps, readBoardFile, renderBoard } from './board-document.ts'
 import { changeBlocks } from './board-changes.ts'
+import { parseBlock, splitBoard } from './board-blocks.ts'
+import { send } from './prompt.ts'
+import type { InteractionRoutes } from './interaction-context.ts'
 import { isTestCommand, testsBlock } from './board-tests.ts'
 import { workspace_boards as table } from './schema.ts'
 import { createLogger } from './logger.ts'
@@ -22,7 +25,7 @@ type Target = { thread: ThreadChannel; session: string; project: string; owner: 
 const id = z.string().min(1).max(160)
 const common = { slot: z.literal('board'), sessionId: id.optional(), threadId: z.string().regex(/^\d{1,20}$/).optional(), callerSessionId: id.optional() }
 const source = z.string().min(1).max(512)
-const options = { title: z.string().min(1).max(120).optional(), todos: z.boolean().optional(), changes: z.boolean().optional(), tests: z.boolean().optional() }
+const options = { title: z.string().min(1).max(120).optional(), open: z.boolean().optional(), todos: z.boolean().optional(), changes: z.boolean().optional(), tests: z.boolean().optional() }
 export const boardInput = z.discriminatedUnion('op', [
   z.object({ ...common, ...options, op: z.literal('set'), markdown: z.string().max(BOARD_LIMIT).optional(), file: source.optional() }).strict(),
   z.object({ ...common, ...options, op: z.literal('bind'), file: source }).strict(),
@@ -30,7 +33,9 @@ export const boardInput = z.discriminatedUnion('op', [
 ]).refine(x => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
   .refine(x => x.op !== 'set' || (x.file !== undefined) !== (x.markdown !== undefined), 'Set needs exactly one Markdown body or project file.')
 type Input = z.infer<typeof boardInput>
-const publicState = z.object({ v: z.number().int().safe().positive(), doc: z.object({ title: z.string().max(120), markdown: z.string().max(BOARD_LIMIT) }).strict().nullable() }).strict()
+const optionId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/)
+export const chooseInput = z.object({ sessionId: id, block: optionId, option: optionId, userId: z.string().regex(/^\d{1,20}$/) }).strict()
+const publicState = z.object({ v: z.number().int().safe().positive(), doc: z.object({ title: z.string().max(120), markdown: z.string().max(BOARD_LIMIT), open: z.literal(true).optional() }).strict().nullable() }).strict()
 type Published = z.infer<typeof publicState>
 // `notes`: typed blocks that show as text, were redacted or were left out (board-document.ts).
 type Result = { threadId: string; v: number; messageId: string | null; changed: boolean; peersPending: number; notes?: string[] }
@@ -54,12 +59,12 @@ async function target(bot: Bot, input: { sessionId?: string; threadId?: string; 
   return { thread, session, project: project.directory, owner }
 }
 
-async function peerCall(dir: string, route: 'panel.pull' | 'panel.copy', sessionId: string) {
+async function peerCall(dir: string, route: 'panel.pull' | 'panel.copy' | 'panel.choose', sessionId: string, extra: Record<string, unknown> = {}) {
   try {
     const read = (f: string) => fs.promises.readFile(path.join(dir, f), 'utf8')
     const [token, port] = await Promise.all([read('lock-token'), read('lock-port')])
     if (!/^\d{1,5}$/.test(port.trim()) || +port < 1 || +port > 65535) return null
-    const r = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/${route}`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }), signal: AbortSignal.timeout(30_000) })
+    const r = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/${route}`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, ...extra }), signal: AbortSignal.timeout(30_000) })
     return r.ok ? await r.json() as unknown : null
   } catch { return null }
 }
@@ -69,6 +74,31 @@ const delivery = ({ version, message_id, attachment_id, create_nonce, create_ver
 const load = async (bot: Bot, t: Target) => (await bot.db.select().from(table).where(eq(table.thread_id, t.thread.id)))[0] ?? blank(t)
 const save = (bot: Bot, row: Row) => bot.db.insert(table).values(row).onConflictDoUpdate({ target: table.thread_id, set: row })
 const missing = (e: unknown) => e instanceof DiscordAPIError && e.code === RESTJSONErrorCodes.UnknownMessage
+
+// Actions blocks with an id (Vocorum docs/workspace-board-blocks.md, Actions). A click arrives
+// as a button with custom_id board:<block id>:<option id>, from Vocorum or from these Discord buttons.
+export const BOARD_ACTION_PREFIX = 'board:'
+type Choice = { block: string; option: string; label: string; send: string; style: 'primary' | 'secondary' | 'danger' }
+function boardActions(markdown: string) {
+  const blocks: Array<{ id: string; options: Choice[] }> = []
+  for (const segment of splitBoard(markdown)) {
+    if (segment.fence?.kind !== 'actions') continue
+    const parsed = parseBlock('actions', segment.fence.body)
+    if (!('block' in parsed) || parsed.block.kind !== 'actions' || !parsed.block.id) continue
+    const id = parsed.block.id
+    blocks.push({ id, options: parsed.block.options.map((o) => ({ block: id, option: o.id, label: o.label, send: o.send, style: o.style })) })
+  }
+  return blocks
+}
+const STYLE = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, danger: ButtonStyle.Danger } as const
+const bodyOf = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, '')
+// Discord shows the same choices as real buttons on the carrier: one row per block, at most five.
+function boardButtons(text: string) {
+  return boardActions(bodyOf(text)).slice(0, 5).map((b) => ({
+    type: ComponentType.ActionRow,
+    components: b.options.map((o) => ({ type: ComponentType.Button, custom_id: `${BOARD_ACTION_PREFIX}${o.block}:${o.option}`, label: o.label, style: STYLE[o.style] })),
+  }))
+}
 
 // Use the existing authenticated native message transport on each side. Replace the
 // entire attachment set on PATCH. Only Unknown Message permits a replacement POST.
@@ -98,7 +128,7 @@ async function display(bot: Bot, t: Target, row: Row, text: string | null, pin: 
     row.message_id = null
     row.attachment_id = null
   } else if (!prior || row.applied !== row.version) {
-    const body = { content: `Board updated · ${row.title}`, flags: MessageFlags.SuppressEmbeds, allowed_mentions: { parse: [] }, attachments: [{ id: '0', filename: BOARD_NAME }] }
+    const body = { content: `Board updated · ${row.title}`, flags: MessageFlags.SuppressEmbeds, allowed_mentions: { parse: [] }, attachments: [{ id: '0', filename: BOARD_NAME }], ...(pin && { components: boardButtons(text) }) }
     const files = [{ name: BOARD_NAME, contentType: 'text/markdown; charset=utf-8', data: Buffer.from(text) }]
     let edited = prior?.id
     let sent: unknown = prior && await bot.discord.rest.patch(Routes.channelMessage(t.thread.id, prior.id), { body, files }).catch((e: unknown) => missing(e) ? null : Promise.reject(e))
@@ -165,7 +195,9 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     const w = watches.get(thread)
     if (w) { w.watcher?.close(); clearTimeout(w.timer); watches.delete(thread) }
   }
-  async function publish(bot: Bot, t: Target, row: Row, prior: Row): Promise<Result | Error> {
+  // The version a publish asked to open, per thread: it applies to that version only.
+  const opened = new Map<string, number>()
+  async function publish(bot: Bot, t: Target, row: Row, prior: Row, open = false): Promise<Result | Error> {
     const body = composed(row)
     const probe = body === null ? null : renderBoard(row.title!, body, prior.version || 1)
     if (probe instanceof Error) return probe
@@ -173,7 +205,8 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     const changed = row.digest !== prior.digest
     row.version = prior.version + Number(changed)
     if (!Number.isSafeInteger(row.version)) return boardError('Board version limit reached.')
-    const doc = body === null ? null : renderBoard(row.title!, body, row.version)
+    if (open && changed) opened.set(row.thread_id, row.version)
+    const doc = body === null ? null : renderBoard(row.title!, body, row.version, opened.get(row.thread_id) === row.version)
     if (doc instanceof Error) return doc
     const notes = probe?.notes.length ? { notes: probe.notes } : {}
     if (!row.version) return { threadId: row.thread_id, v: 0, messageId: null, changed: false, peersPending: 0, ...notes }
@@ -265,14 +298,96 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     if (call.steps !== undefined && (!w.pending || e.created >= w.pending.at)) w.pending = { value: call.steps, at: e.created }
     if (call.edited || w.pending) schedule(bot, thread, w)
   }
+  // Live `now` step (Vocorum docs/workspace-board-blocks.md, Live blocks): a published
+  // ```board:step {"id":"now",…}``` block follows the root session's current tool on Vocorum,
+  // without new versions or Discord edits. Only the hub's writer, a peer bot, sends it.
+  const live = new Map<string, { session: string; v: number; tools: Map<string, string>; current?: Record<string, unknown>; timer?: ReturnType<typeof setTimeout>; next?: Record<string, unknown>; busy?: boolean }>()
+  const hasNow = (markdown: string) => splitBoard(markdown).some(s => s.fence?.kind === 'step' && (() => { const p = parseBlock('step', s.fence!.body); return 'block' in p && p.block.id === 'now' })())
+  const label = (v: unknown) => typeof v === 'string' && v.length < 512 ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) || null : null
+  function pushLive(bot: Bot, thread: string, block: Record<string, unknown>) {
+    const l = live.get(thread)
+    if (!l) return
+    l.next = block
+    l.current = block
+    if (l.timer || l.busy) return
+    l.timer = setTimeout(async () => {
+      l.timer = undefined
+      const body = l.next
+      if (!body || live.get(thread) !== l) return
+      delete l.next
+      l.busy = true
+      // At most about three a second, under the hub's four; discord.js waits out a 429 itself.
+      await bot.discord.rest.put(`/channels/${thread}/board/blocks/now`, { body: { v: l.v, block: body } }).catch((e: unknown) => {
+        if (e instanceof DiscordAPIError && [400, 403, 404, 409, 413].includes(Number(e.status))) live.delete(thread) // until the next publish
+        else log.warn(`live Board step in ${thread} not sent`, e as Error)
+      })
+      l.busy = false
+      if (l.next) pushLive(bot, thread, l.next)
+    }, 300)
+    l.timer.unref()
+  }
+  function observeLive(bot: Bot, e: V2Event) {
+    if (!live.size || !('sessionID' in e.data)) return
+    const thread = bot.store.getState().sessionThreads[e.data.sessionID], l = thread && live.get(thread)
+    if (!l || l.session !== e.data.sessionID) return
+    const at = new Date('created' in e ? e.created : Date.now()).toISOString()
+    if (e.type === 'session.tool.input.started') { l.tools.set(e.data.id, e.data.name); if (l.tools.size > 64) l.tools.delete(l.tools.keys().next().value!) }
+    else if (e.type === 'session.tool.called') {
+      const tool = l.tools.get(e.data.id)?.slice(0, 40)
+      const text = label(e.data.input?.['description']) ?? (tool ? `Using ${tool}` : null)
+      if (text && publicBoardText(text)) pushLive(bot, thread, { kind: 'step', id: 'now', label: text, state: 'running', ...(tool && { tool }), started: at })
+    } else if (e.type === 'session.tool.failed' && l.current?.['state'] === 'running') pushLive(bot, thread, { ...l.current, state: 'failed', ended: at })
+    else if (e.type === 'session.execution.succeeded' || e.type === 'session.execution.failed' || e.type === 'session.execution.interrupted') {
+      pushLive(bot, thread, { kind: 'step', id: 'now', label: e.type === 'session.execution.succeeded' ? 'Finished this turn' : e.type === 'session.execution.failed' ? 'This turn failed' : 'Stopped', state: e.type === 'session.execution.succeeded' ? 'done' : e.type === 'session.execution.failed' ? 'failed' : 'skipped', ended: at })
+    }
+  }
+  // The first choice per block and version wins, on either transport (the hub also enforces it on its side).
+  const chosen = new Map<string, string>()
+  async function choose(bot: Bot, input: z.infer<typeof chooseInput>): Promise<{ ok: true } | Error> {
+    return inThread(bot, { sessionId: input.sessionId }, false, async t => {
+      const row = await load(bot, t)
+      const markdown = row.session_id === t.session && row.version && row.applied === row.version ? composed(row) : null
+      const block = markdown ? boardActions(markdown).find(b => b.id === input.block) : undefined
+      const option = block?.options.find(o => o.option === input.option)
+      if (!option) return boardError('This choice is no longer on the Board.')
+      const key = `${row.thread_id}:${row.version}:${input.block}`
+      const first = chosen.get(key)
+      if (first) return boardError(first === input.userId ? 'You already chose.' : 'Someone already chose on this Board.')
+      chosen.set(key, input.userId)
+      if (chosen.size > 1000) chosen.delete(chosen.keys().next().value!)
+      // The person's own next message, as if they had typed the option's text.
+      const sent = await send(bot, { threadId: t.thread.id, prompt: option.send, user: [input.userId] })
+      if (sent instanceof Error) { chosen.delete(key); return sent }
+      return { ok: true as const }
+    })
+  }
   return {
+    choose,
+    // A click on Discord (this bot owns the session) or on Vocorum (the hub bot, a peer, forwards it).
+    async click(bot: Bot, interaction: ButtonInteraction) {
+      const [, block = '', option = ''] = interaction.customId.split(':')
+      await interaction.deferUpdate().catch(() => undefined)
+      const sessionId = bot.store.getState().roots[interaction.channelId]
+      const fail = (message: string) => interaction.followUp({ content: message, flags: MessageFlags.Ephemeral }).catch(() => undefined)
+      if (!sessionId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(block) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(option)) return fail('This choice is no longer on the Board.')
+      const input = { sessionId, block, option, userId: interaction.user.id }
+      const own = await target(bot, { sessionId }, false)
+      if (!(own instanceof Error)) {
+        const r = await choose(bot, input)
+        return r instanceof Error ? fail(r.message) : undefined
+      }
+      const peer = await target(bot, { sessionId }, true)
+      if (peer instanceof Error) return fail(peer.message)
+      const r = await peerCall(peer.owner, 'panel.choose', sessionId, { block, option, userId: interaction.user.id })
+      if (!r || typeof r !== 'object' || !('ok' in r)) return fail(r && typeof r === 'object' && 'error' in r && typeof r.error === 'string' ? r.error : 'The Kimaki that owns this session is unavailable. Try again.')
+    },
     async start(bot: Bot) {
-      const off = bot.opencode.subscribe(e => observe(bot, e))
+      const off = bot.opencode.subscribe(e => { observe(bot, e); if (!pin) observeLive(bot, e) })
       for (const row of await bot.db.select().from(table)) {
         if (!row.body || (!row.bound_file && !row.with_todos && !row.with_changes && !row.with_tests)) continue
         arm(bot, row)
       }
-      return async () => { closed = true; off(); for (const id of watches.keys()) disarm(id); await Promise.allSettled([...chain.values()]) }
+      return async () => { closed = true; off(); for (const l of live.values()) clearTimeout(l.timer); live.clear(); for (const id of watches.keys()) disarm(id); await Promise.allSettled([...chain.values()]) }
     },
     async change(bot: Bot, input: Input) {
       return inThread(bot, input, false, async t => {
@@ -296,7 +411,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
           if (row.with_tests && old.session_id === t.session) row.tests = old.tests
           await refreshChanges(t.project, row)
         }
-        return publish(bot, t, row, old)
+        return publish(bot, t, row, old, input.op !== 'clear' && input.open === true)
       })
     },
     async pull(bot: Bot, sessionId: string): Promise<Published | Error> {
@@ -304,22 +419,33 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       if (t instanceof Error) return t
       const row = await load(bot, t)
       if (!row.version || row.applied !== row.version || row.session_id !== sessionId) return boardError('No confirmed published Board for this session. Retry the owning command.')
-      return { v: row.version, doc: row.body === null ? null : { title: row.title!, markdown: composed(row)! } }
+      return { v: row.version, doc: row.body === null ? null : { title: row.title!, markdown: composed(row)!, ...(opened.get(row.thread_id) === row.version && { open: true as const }) } }
     },
     async copy(bot: Bot, sessionId: string) {
       return inThread(bot, { sessionId }, true, async t => {
         const pulled = publicState.safeParse(await peerCall(t.owner, 'panel.pull', sessionId))
         if (!pulled.success) return boardError('Board owner is unavailable.')
         const { v, doc } = pulled.data, old = await load(bot, t)
-        const parsed = doc && renderBoard(doc.title, doc.markdown, v)
+        const parsed = doc && renderBoard(doc.title, doc.markdown, v, doc.open === true)
         if (parsed instanceof Error) return parsed
         const digest = parsed?.digest ?? null
         if (v < old.version || (v === old.version && digest !== old.digest)) return boardError('Refused stale or conflicting Board version.')
         const row = { ...blank(t), ...delivery(old), title: doc?.title ?? null, version: v, digest }
         await save(bot, row)
-        const shown = await display(bot, t, row, parsed?.text ?? null, pin)
-        return shown instanceof Error ? shown : { v, messageId: shown }
+        const show = (r: Row, text: string | null) => display(bot, t, r, text, pin).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)))
+        let shown = await show(row, parsed?.text ?? null)
+        // A hub before Vocorum phase 2 refuses the open field: publish the same version without it.
+        if (shown instanceof Error && doc?.open && parsed) {
+          const plain = renderBoard(doc.title, doc.markdown, v)
+          if (!(plain instanceof Error)) shown = await show({ ...row, applied: 0 }, plain.text)
+        }
+        if (shown instanceof Error) return shown
+        if (!pin && parsed && hasNow(parsed.body)) live.set(t.thread.id, { session: t.session, v, tools: live.get(t.thread.id)?.tools ?? new Map() })
+        else live.delete(t.thread.id)
+        return { v, messageId: shown }
       })
     },
   }
 }
+
+export const boardActionRoutes: InteractionRoutes = { buttons: { [BOARD_ACTION_PREFIX]: (bot, interaction) => bot.features.boards.click(bot, interaction) } }

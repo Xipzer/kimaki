@@ -11,11 +11,11 @@ import { openDb } from './db.ts'
 import type { BotHandle } from './main.ts'
 import { thread_sessions } from './schema.ts'
 import { boardReceiver } from './test/board-receiver.ts'
-import { freePort, seedProjectChannel, scriptedTurn, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
+import { TEST_USER_ID, freePort, seedProjectChannel, scriptedTurn, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 let server: OpencodeTestServer, source: TestTwin, peer: Awaited<ReturnType<typeof boardReceiver>>, a: BotHandle, b: BotHandle
 const dirs = [tempDataDir(), tempDataDir()] as const
-const threads = ['200000000000003201','200000000000003202','200000000000003203','200000000000003204','200000000000003205','200000000000003206'] as const
+const threads = ['200000000000003201','200000000000003202','200000000000003203','200000000000003204','200000000000003205','200000000000003206','200000000000003207'] as const
 const sessions: string[] = []
 const title = 'Greenhouse check', markdown = '## Now\nFour seed trays are labelled.'
 const fixture = () => fs.readFile(new URL('./fixtures/workspace-board/board.panel.md', import.meta.url), 'utf8')
@@ -185,3 +185,34 @@ test('16,384 bytes round trip exactly; oversized and non-panel file commands can
   expect((await lock(a,'panel',{...set,markdown:body})).body).toMatchObject({v:1,peersPending:0})
   for (const bot of [a,b]) expect(Buffer.byteLength(await bytes((await carriers(bot,id))[0]!))).toBe(16384)
 })
+
+test('an actions choice sends its text as the person\'s next message once, from either transport; a now step goes live on the hub', async () => {
+  const id = threads[6], session = sessions[6]!
+  const actions = '```board:actions\n{"id":"ask","prompt":"Ship the trays?","options":[{"id":"ship","label":"Ship","send":"Ship the trays now.","style":"primary"},{"id":"wait","label":"Not yet","send":"Wait with the trays."}]}\n```'
+  const now = '```board:step\n{"id":"now","label":"Waiting","state":"pending"}\n```'
+  server.model.matchers.push({ id:'ship-reply', priority:500, when:{ latestUserTextIncludes:'Ship the trays now.' }, then:{ parts:[{ type:'text-start', id:'t' },{ type:'text-delta', id:'t', delta:'Shipping.' },{ type:'text-end', id:'t' },{ type:'finish', finishReason:'stop', usage:{ inputTokens:1, outputTokens:1, totalTokens:2 } }] } })
+  const published = await lock(a,'panel',{ ...author, sessionId:session, markdown:`${markdown}\n${now}\n${actions}`, open:true })
+  expect(published.body).toMatchObject({ v:1, peersPending:0 })
+  const [carrier] = await carriers(a,id)
+  // Discord gets the same choices as real buttons on the carrier, and the open field in the header.
+  expect(carrier!.components?.flatMap(row => 'components' in row ? row.components.map(c => 'custom_id' in c ? c.custom_id : null) : [])).toEqual(['board:ask:ship','board:ask:wait'])
+  expect(await bytes(carrier!)).toContain('v: 1\nopen: true\n---\n')
+  const users = async () => (await (await server.client()).message.list({ sessionID:session })).data.filter(m => m.type === 'user')
+  if (!peer.view) {
+    // A click on the hub copy reaches the hub bot, which hands it to the owner.
+    const [copy] = await carriers(b,id)
+    await (peer.discord as typeof source.discord).thread(id).user(TEST_USER_ID).clickButton({ messageId:copy!.id, customId:'board:ask:ship' })
+  } else {
+    await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:ask:ship' })
+  }
+  await expect.poll(async () => (await users()).some(m => JSON.stringify(m).includes('Ship the trays now.')), { timeout:15_000 }).toBe(true)
+  // The first choice of this version wins: a second click, here on Discord, is refused.
+  await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:ask:wait' })
+  await sleep(1_500)
+  expect((await users()).length).toBe(1)
+  if (peer.view) {
+    // The finished turn moved the live step on the hub, without a new version.
+    await expect.poll(async () => (await peer.view!(id) as unknown as { live?: { blocks: Record<string, string> } } | null)?.live?.blocks['now'] ?? '', { timeout:10_000 }).toContain('Finished this turn')
+    expect((await peer.view(id))!.versions.map(v => v.v)).toEqual([1])
+  }
+}, 45_000)
