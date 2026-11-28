@@ -20,19 +20,20 @@ export async function registerPanel(ctx: Plugin.Context) {
       'Besides Markdown, the Board can hold typed blocks that Vocorum draws as components: a fence whose opening line is exactly ```board:<kind> and whose body is one strict JSON object (no comments, no unknown fields). Every block takes optional id (1-32 of A-Z a-z 0-9 - _, unique, stable across versions) and redacted:true. Kinds:',
       'step {label, state?: pending|running|done|failed|skipped, tool?, started?, ended?, detail?}; steps {items:[{label, tool?, outcome?, started?, ended?, active?}]} (max 40, one active); status {items:[{label, value, tone?: ok|warn|bad|info|muted}]} (max 12); progress {items:[{label, value, max, detail?}]} (max 6);',
       'files {items:[{path, change?: A|M|D|R, from?, add?, del?}]} (max 60); diff {path, patch? | add?/del? | file?, summary?} (patch max 12000 chars, 400 lines); tests {passed, failed, skipped?, ms?, command?, failures?:[{name, message?}], file?};',
-      'table {columns, rows} (max 8 columns, 100 rows; cells text, number or null); chart {type?: bar|line, series:[{name, values}], labels?, unit?} (max 3 series, 2-60 values); image {file, alt, caption?}; preview {title, url? (https), shots?, note?}; log {lines, title?, total?, file?} (max 200 lines); actions {prompt?, options:[{id, label, send, style?}]} (buttons not clickable yet).',
+      'table {columns, rows} (max 8 columns, 100 rows; cells text, number or null); chart {type?: bar|line, series:[{name, values}], labels?, unit?} (max 3 series, 2-60 values); image {file, alt, caption?}; preview {title, url? (https), shots?, note?}; log {lines, title?, total?, file?} (max 200 lines); actions {prompt?, options:[{id, label, send, style?}]} (give the block an id: a click sends that option\'s send text as the person\'s next message, once per version; Discord shows the same buttons).',
       'Times are ISO 8601 with a zone. file, shots and image.file name an attachment already in this thread (no paths or URLs): upload a long diff, log or screenshot first and reference it, with only a summary or the last lines in the block. The whole Board must stay under 16 KiB.',
+      'A step block with id "now" is kept live on Vocorum with your current tool between publishes. Pass open:true only when the person must look now (a choice or a finished result): their desktop Vocorum opens the Board for that version.',
       'A block that does not validate is shown as its text, and the reply lists why so you can fix it. A secret inside a block is replaced by [redacted]. Publish at most every 10 seconds; Discord readers see the same file as text.',
     ].join(' '),
     input: { type: 'object', required: ['slot'], additionalProperties: false, properties: {
-      slot: { type: 'string', enum: ['board'] }, title: { type: 'string' }, markdown: { type: 'string' }, file: { type: 'string' }, clear: { type: 'boolean' }, todos: { type: 'boolean' }, changes: { type: 'boolean' }, tests: { type: 'boolean' },
+      slot: { type: 'string', enum: ['board'] }, title: { type: 'string' }, markdown: { type: 'string' }, file: { type: 'string' }, clear: { type: 'boolean' }, todos: { type: 'boolean' }, changes: { type: 'boolean' }, tests: { type: 'boolean' }, open: { type: 'boolean' },
     } },
     async execute(value, { sessionID, signal }) {
       const dest = panelAddress(await ctx.session.get({ sessionID }).catch(() => null))
       if (!dest) return { content: 'Use the owning root Kimaki session thread.' }
       if (!value || typeof value !== 'object' || Array.isArray(value)) return { content: 'Pass a Board document, file or clear:true.' }
       const { clear, ...args } = Object.fromEntries(Object.entries(value)) as Record<string, unknown>
-      if ((clear !== undefined && typeof clear !== 'boolean') || Object.keys(args).some(k => !['slot', 'title', 'file', 'markdown', 'todos', 'changes', 'tests'].includes(k))) return { content: 'Invalid Board input.' }
+      if ((clear !== undefined && typeof clear !== 'boolean') || Object.keys(args).some(k => !['slot', 'title', 'file', 'markdown', 'todos', 'changes', 'tests', 'open'].includes(k))) return { content: 'Invalid Board input.' }
       const op = clear ? 'clear' : args['file'] === undefined ? 'set' : 'bind'
       const token = await fs.readFile(path.join(dest.dataDir, 'lock-token'), 'utf8').catch(() => null)
       if (!token) return { content: 'The owning Kimaki is unavailable. Retry later.' }
