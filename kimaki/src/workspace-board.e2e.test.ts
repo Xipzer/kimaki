@@ -11,6 +11,7 @@ import { openDb } from './db.ts'
 import type { BotHandle } from './main.ts'
 import { thread_sessions } from './schema.ts'
 import { boardReceiver } from './test/board-receiver.ts'
+import { BOARD_LIMIT } from './board-document.ts'
 import { TEST_USER_ID, freePort, seedProjectChannel, scriptedTurn, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 let server: OpencodeTestServer, source: TestTwin, peer: Awaited<ReturnType<typeof boardReceiver>>, a: BotHandle, b: BotHandle
@@ -175,15 +176,15 @@ test('a lost successful create receipt is recovered without a second POST or ano
   expect(await bytes((await carriers(b,id))[0]!)).toBe(await fixture())
 })
 
-test('16,384 bytes round trip exactly; oversized and non-panel file commands cannot publish', async () => {
+test('a Board of exactly the cap round trips; oversized and non-panel file commands cannot publish', async () => {
   const id = threads[5], set = { ...author, sessionId:sessions[5] }
   expect((await lock(a,'upload',{id, files:[{path:path.join(server.projectDirectory,'unused'),name:'board.panel.md'}]})).body.error).toContain('reserved')
   expect((await lock(a,'send',{threadId:id,prompt:'ordinary fixture',files:[{name:'board.panel.md',uri:'file:///unused'}]})).body.error).toContain('reserved')
   expect(await carriers(a,id)).toHaveLength(0)
-  const room = 16384 - Buffer.byteLength(await fixture()), body = markdown+'é'.repeat(Math.floor(room/2))+'x'.repeat(room%2)
+  const room = BOARD_LIMIT - Buffer.byteLength(await fixture()), body = markdown+'é'.repeat(Math.floor(room/2))+'x'.repeat(room%2)
   expect((await lock(a,'panel',{...set,markdown:body+'x'})).status).toBe(400)
   expect((await lock(a,'panel',{...set,markdown:body})).body).toMatchObject({v:1,peersPending:0})
-  for (const bot of [a,b]) expect(Buffer.byteLength(await bytes((await carriers(bot,id))[0]!))).toBe(16384)
+  for (const bot of [a,b]) expect(Buffer.byteLength(await bytes((await carriers(bot,id))[0]!))).toBe(BOARD_LIMIT)
 })
 
 test('an actions choice sends its text as the person\'s next message once, from either transport; a now step goes live on the hub', async () => {
