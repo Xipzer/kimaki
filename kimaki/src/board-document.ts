@@ -22,17 +22,19 @@ export function reservedBoardFile(files?: readonly { name: string }[]) {
 // This is a last line of defence; an explicit, author-curated public body is required.
 const credential = /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-)?[\w-]{20,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|(?:mfa\.[\w-]{40,}|[\w-]{22,30}\.[\w-]{6}\.[\w-]{24,})|(?:0x)?[\da-f]{64})\b|(?:\b(?:password|passwd|mnemonic|seed[_ -]?phrase|private[_ -]?key|[\w-]*(?:api[_-]?key|access[_-]?token|bot[_-]?token|client[_-]?secret))\s*[:=]\s*\S|\bAuthorization:\s*(?:Bearer|Bot|Basic)\s+\S)/i
 
-// The hub's names of secret variables (Vocorum src/discord/local.ts SECRET_NAME, 3b8c7577):
+// The hub's names of secret variables (Vocorum src/discord/local.ts SECRET_NAME, a82eeb73):
 // TOKEN, SECRET, PASSWORD, MNEMONIC or PRIVATE anywhere, or KEY(S), PASS…, PWD, SEED(S) as a
-// whole part between underscores (API_KEYS, DB_PASSWD; not KEYBOARD or PASSES).
-const SECRET_NAME = '(?:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|MNEMONIC|PRIVATE)[A-Z0-9_]*|(?:[A-Z0-9_]*_)?(?:KEYS?|PASS(?:WD|WDS|PHRASE|CODE)?|PWD|SEEDS?)(?:_[A-Z0-9_]*)?)'
+// whole part between underscores (API_KEYS, DB_PASSWD; not KEYBOARD or PASSES). Each side is
+// bounded so a long name cannot backtrack quadratically.
+const NAME_PART = '[A-Z0-9_]{0,64}'
+const SECRET_NAME = `(?:${NAME_PART}(?:TOKEN|SECRET|PASSWORD|MNEMONIC|PRIVATE)${NAME_PART}|(?:${NAME_PART}_)?(?:KEYS?|PASS(?:WD|WDS|PHRASE|CODE)?|PWD|SEEDS?)(?:_${NAME_PART})?)`
 // Everything the hub masks before storage, so it never rewrites what we sent: its secret
 // assignment line (also as a diff line) and its uppercase NAME=value rule, plus token shapes.
 const maskedAtHub = [
   // Unambiguous prefix: three optional runs that all take a space backtrack quadratically on a padded line.
   new RegExp(`^[ \\t]*(?:[+\\-][ \\t]*)?(?:export[ \\t]+)?${SECRET_NAME}[ \\t]*=`, 'im'),
-  new RegExp(`^(?:[A-Z][A-Z0-9_]*(?:KEY|PASS|SEED)[A-Z0-9_]*|(?=[A-Z])${SECRET_NAME})\\s*=\\s*\\S{8,}`, 'm'),
-  /AIza[0-9A-Za-z_-]{35}|\b\d{8,10}:AA[A-Za-z0-9_-]{33}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|xox[baprs]-[\w-]{10,}|[MNO][A-Za-z\d_-]{23,25}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/,
+  new RegExp(`^(?:[A-Z]${NAME_PART}(?:KEY|PASS|SEED)${NAME_PART}|(?=[A-Z])${SECRET_NAME})\\s*=\\s*\\S{8,}`, 'm'),
+  /AIza[0-9A-Za-z_-]{35}|\b\d{8,10}:AA[A-Za-z0-9_-]{33}|(?<!eyJ[A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|xox[baprs]-[\w-]{10,}|[MNO][A-Za-z\d_-]{23,25}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/,
 ]
 
 export function publicBoardText(s: string) {
