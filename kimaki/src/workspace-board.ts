@@ -215,7 +215,11 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     const shown = await display(bot, t, row, doc?.text ?? null, pin)
     if (shown instanceof Error) return shown
     const answers = await Promise.all(bot.peerDataDirs.map(dir => peerCall(dir, 'panel.copy', t.session)))
-    return { threadId: row.thread_id, v: row.version, messageId: shown, changed, peersPending: answers.filter(r => !r || typeof r !== 'object' || !('v' in r) || r.v !== row.version).length, ...notes }
+    const pending = answers.filter(r => !r || typeof r !== 'object' || !('v' in r) || r.v !== row.version)
+    // Say why a peer copy is pending, so the agent can tell a retryable outage from a refusal.
+    const why = pending.map(r => r && typeof r === 'object' && 'error' in r && typeof r.error === 'string' ? `Peer copy: ${r.error.slice(0, 300)}` : 'Peer copy: the peer Kimaki did not answer.')
+    const all = [...(probe?.notes ?? []), ...new Set(why)]
+    return { threadId: row.thread_id, v: row.version, messageId: shown, changed, peersPending: pending.length, ...(all.length && { notes: all }) }
   }
   function schedule(bot: Bot, thread: string, w: Watch) {
     if (w.timer || closed) return
@@ -432,7 +436,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
         if (v < old.version || (v === old.version && digest !== old.digest)) return boardError('Refused stale or conflicting Board version.')
         const row = { ...blank(t), ...delivery(old), title: doc?.title ?? null, version: v, digest }
         await save(bot, row)
-        const show = (r: Row, text: string | null) => display(bot, t, r, text, pin).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)))
+        const show = (r: Row, text: string | null) => display(bot, t, r, text, pin).catch((e: unknown) => e instanceof DiscordAPIError ? boardError(`The hub refused the Board (${e.status}): ${e.message}`) : e instanceof Error ? e : new Error(String(e)))
         let shown = await show(row, parsed?.text ?? null)
         // A hub before Vocorum phase 2 refuses the open field: publish the same version without it.
         if (shown instanceof Error && doc?.open && parsed) {
