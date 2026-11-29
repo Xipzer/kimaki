@@ -161,7 +161,7 @@ async function display(bot: Bot, t: Target, row: Row, text: string | null, pin: 
 
 // The published body: the author's Markdown plus the sections Kimaki owns on opt-in.
 const composed = (row: Row) => row.body === null ? null : boardWithSection(boardWithSection(boardWithSteps(row.body, row.steps), 'Changes', row.with_changes ? row.changes : null), 'Tests', row.with_tests ? row.tests : null)
-// Refresh the Changes section within what the rest of the Board leaves of the 16 KiB.
+// Refresh the Changes section within what the rest of the Board leaves of the cap.
 async function refreshChanges(project: string, row: Row) {
   if (!row.with_changes || row.body === null) return
   const rest = Buffer.byteLength(boardWithSection(boardWithSteps(row.body, row.steps), 'Tests', row.with_tests ? row.tests : null)) + Buffer.byteLength(row.title ?? '') + 120
