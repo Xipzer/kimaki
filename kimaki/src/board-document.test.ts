@@ -12,7 +12,7 @@ test('exact completed attachment limit in UTF-8, including quoted title, version
   const body = 'a' + 'é'.repeat(Math.floor(n / 2)) + 'x'.repeat(n % 2)
   const full = renderBoard(title, body, 9)
   if (full instanceof Error) throw full
-  expect(Buffer.byteLength(full.text)).toBe(16_384)
+  expect(Buffer.byteLength(full.text)).toBe(BOARD_LIMIT)
   expect(renderBoard(title, body+'a', 9)).toBeInstanceOf(Error)
   expect(renderBoard(title, body, 10)).toBeInstanceOf(Error)
   expect(renderBoard('bad\ntitle', 'body', 1)).toBeInstanceOf(Error)
