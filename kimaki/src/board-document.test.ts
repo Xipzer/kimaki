@@ -88,3 +88,9 @@ test('only 40 blocks draw and ids are unique, in the hub order', () => {
   if (doc instanceof Error) throw doc
   expect(doc.notes).toEqual(['Block 2 (board:status) is shown as text: Another block already uses id "same".', 'Block 42 (board:status) is shown as text: Only 40 blocks are drawn per board.'])
 })
+
+test('a long padded line is checked in linear time', () => {
+  const started = Date.now()
+  expect(renderBoard('Padded', 'x' + ' '.repeat(60_000) + 'y', 1)).not.toBeInstanceOf(Error)
+  expect(Date.now() - started).toBeLessThan(500)
+})
