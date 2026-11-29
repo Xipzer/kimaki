@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum src/board-blocks.ts (a82eeb73), the shared
+// Fork: copied unchanged from public Vocorum src/board-blocks.ts (59ef2a8e), the shared
 // validator for typed Board blocks. Keep it identical so Kimaki and the hub agree; the
 // contract is Vocorum docs/workspace-board-blocks.md.
 
@@ -16,8 +16,11 @@ export const BOARD_TOTAL_BYTES = 512 * 1024
 export const BOARD_VERSIONS = 20
 // Typed blocks drawn per board; later ones stay text.
 export const BOARD_BLOCKS = 40
-// A block's JSON body, before parsing.
+// A block's JSON body, before parsing, in UTF-8 bytes.
 export const BLOCK_BYTES = 24 * 1024
+// Over the cap? A UTF-16 unit is one to three bytes, so the length alone often decides and
+// nothing is encoded.
+const overBlock = (body: string) => body.length > BLOCK_BYTES || (body.length * 3 > BLOCK_BYTES && new TextEncoder().encode(body).length > BLOCK_BYTES)
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'muted'
 export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
@@ -129,9 +132,13 @@ function multiline(v: unknown, max: number, name: string) {
   if (MULTILINE_CONTROL.test(s)) return fail(`${name} has control characters`)
   return s
 }
+// A block or option id: 1 to 32 of A-Z a-z 0-9 - _, starting with a letter or a digit.
+const ID = '[A-Za-z0-9][A-Za-z0-9_-]{0,31}'
+const ID_ONLY = new RegExp(`^${ID}$`)
+export const isBlockId = (v: unknown): v is string => typeof v === 'string' && ID_ONLY.test(v)
 function id(v: unknown) {
   if (v === undefined) return undefined
-  if (typeof v !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(v)) return fail('id must be 1 to 32 letters, digits, - or _')
+  if (!isBlockId(v)) return fail('id must be 1 to 32 letters, digits, - or _, starting with a letter or a digit')
   return v
 }
 // Drop undefined fields so the canonical JSON has only what was given.
@@ -243,7 +250,7 @@ export type Parsed = { block: Block } | { invalid: string }
 
 export function parseBlock(kind: string, body: string): Parsed {
   if (!(BLOCK_KINDS as readonly string[]).includes(kind)) return { invalid: `Unknown block "${kind.slice(0, 24)}"` }
-  if (body.length > BLOCK_BYTES) return { invalid: `The ${kind} block is larger than ${BLOCK_BYTES / 1024} KiB` }
+  if (overBlock(body)) return { invalid: `The ${kind} block is larger than ${BLOCK_BYTES / 1024} KiB` }
   let value: unknown
   try { value = JSON.parse(body) } catch { return { invalid: `The ${kind} block is not valid JSON` } }
   if (!isObj(value)) return { invalid: `The ${kind} block is not a JSON object` }
@@ -269,21 +276,32 @@ export function fenceOf(source: string): Segment['fence'] | null {
   return { kind: info[1]!, body: lines.slice(1, -1).join('\n') }
 }
 
+// The one pass over a board's lines, for the hub and every client: each line outside a fence
+// goes to `line`, and each fence goes whole to `fence`, from its opening line to the line that
+// closes it, or to the end of the text when nothing does (`closed` false).
+export function scanBoard(markdown: string, line: (text: string) => void, fence: (source: string, closed: boolean) => void) {
+  let open = '', lines: string[] = []
+  for (const text of markdown.split('\n')) {
+    const marker = OPEN.exec(text)
+    if (open) {
+      lines.push(text)
+      if (marker && marker[1]![0] === open[0] && marker[1]!.length >= open.length && !marker[2]!.trim()) { fence(lines.join('\n'), true); open = ''; lines = [] }
+    } else if (marker) { open = marker[1]!; lines = [text] } else line(text)
+  }
+  if (open) fence(lines.join('\n'), false)
+}
+
 // Split a board body into text and fenced segments; joining the texts with '\n' gives it back.
 export function splitBoard(markdown: string): Segment[] {
   const out: Segment[] = []
-  let lines: string[] = [], fence = ''
-  const flush = () => { if (lines.length) { const text = lines.join('\n'); const f = fence ? null : fenceOf(text); out.push(f ? { text, fence: f } : { text }) } lines = [] }
-  for (const line of markdown.split('\n')) {
-    const marker = OPEN.exec(line)
-    if (fence) {
-      lines.push(line)
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) { fence = ''; flush() }
-    } else if (marker) { flush(); fence = marker[1]!; lines.push(line) } else lines.push(line)
-  }
-  if (fence) { fence = ''; const text = lines.join('\n'); out.push({ text }); lines = [] } else flush()
-  // Text runs between fences were pushed as one segment per run; merge adjacent texts.
-  return out.reduce<Segment[]>((acc, s) => { const last = acc[acc.length - 1]; if (last && !last.fence && !s.fence) last.text += '\n' + s.text; else acc.push({ ...s }); return acc }, [])
+  let run: string[] = []
+  const flush = () => { if (run.length) out.push({ text: run.join('\n') }); run = [] }
+  scanBoard(markdown, (text) => run.push(text), (source, closed) => {
+    const fence = closed ? fenceOf(source) : null
+    if (fence) { flush(); out.push({ text: source, fence }) } else run.push(source)
+  })
+  flush()
+  return out
 }
 
 // The canonical form the hub stores: a fence and the validated block as compact JSON.
@@ -316,31 +334,48 @@ export function admit(parsed: Parsed, state: { blocks: number; ids: Set<string> 
   return parsed
 }
 
+// How long a choice the bot did not acknowledge is shown as failed before it goes, on the hub
+// (the version's `pending`) and in the client (its own notice).
+export const ACTION_FAILED_MS = 5000
+
+// Why the hub refused a choice, for clients to act on without reading the message.
+export type ChoiceRefusal = 'stale' | 'chosen' | 'waiting' | 'unknown'
+
 // Phase 2. Kinds a writer may replace between publishes, one block at a time by its id.
 export const LIVE_KINDS: ReadonlySet<Kind> = new Set<Kind>(['step', 'steps', 'log', 'progress'])
 
-// The custom_id a board option click carries to the bot, as a Discord button would:
-// `board:<block id>:<option id>`, at most 71 characters.
-export const actionCustomId = (block: string, option: string) => `board:${block}:${option}`
+// The custom_id a board option click carries to the bot, as a Discord button would. Two forms,
+// chosen by the board's header (`actions: 2`):
+//   1 (default)  board:<block id>:<option id>               at most 71 characters
+//   2            board:<version>:<block id>:<option id>     at most 88 characters
+// Ids hold no colon and a version is digits, so the number of parts tells the forms apart.
+export type ActionForm = 1 | 2
+export const actionCustomId = (block: string, option: string, v?: number) => (v === undefined ? `board:${block}:${option}` : `board:${v}:${block}:${option}`)
+// What a custom_id says, in either form; null when it is not a board action.
+export function parseActionId(customId: string): { block: string; option: string; v?: number } | null {
+  const m = new RegExp(`^board:(?:([1-9]\\d{0,15}):)?(${ID}):(${ID})$`).exec(customId)
+  return m ? { block: m[2]!, option: m[3]!, ...(m[1] !== undefined && { v: Number(m[1]) }) } : null
+}
 
-// The block with this id in a board body, as validated text, or null.
+// A board body as the segments that draw: each fence with its block when it is one (valid,
+// within the per-board count, id not taken), or why it stays text. The hub and the client both
+// decide with this, so a block one of them accepts is a block the other draws.
+export type Part = Segment & { parsed?: Parsed }
+export function readBoard(markdown: string): Part[] {
+  const state = { blocks: 0, ids: new Set<string>() }
+  return splitBoard(markdown).map((segment) => (segment.fence ? { ...segment, parsed: admit(parseBlock(segment.fence.kind, segment.fence.body), state) } : segment))
+}
+export const blockOf = (part: Part): Block | null => (part.parsed && 'block' in part.parsed ? part.parsed.block : null)
+
+// The block with this id among the blocks a board body draws, or null.
 export function findBlock(markdown: string, id: string): Block | null {
-  for (const segment of splitBoard(markdown)) {
-    if (!segment.fence) continue
-    const parsed = parseBlock(segment.fence.kind, segment.fence.body)
-    if ('block' in parsed && parsed.block.id === id) return parsed.block
-  }
+  for (const part of readBoard(markdown)) if (blockOf(part)?.id === id) return blockOf(part)
   return null
 }
 
-// A board body with live blocks put in place of the published ones of the same id and kind.
-export function withLive(markdown: string, live: Record<string, string>) {
-  if (!Object.keys(live).length) return markdown
-  return splitBoard(markdown).map((segment) => {
-    if (!segment.fence) return segment.text
-    const parsed = parseBlock(segment.fence.kind, segment.fence.body)
-    const id = 'block' in parsed ? parsed.block.id : undefined
-    const next = id !== undefined ? live[id] : undefined
-    return next !== undefined && fenceOf(next)?.kind === segment.fence.kind ? next : segment.text
-  }).join('\n')
+// The thread attachments a block names: an image, a preview's shots, a full patch, report or log.
+export function blockFiles(block: Block): string[] {
+  if (block.kind === 'image') return [block.file]
+  if (block.kind === 'preview') return block.shots
+  return (block.kind === 'diff' || block.kind === 'tests' || block.kind === 'log') && block.file !== undefined ? [block.file] : []
 }

@@ -94,9 +94,10 @@ const STYLE = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, 
 const bodyOf = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, '')
 // Discord shows the same choices as real buttons on the carrier: one row per block, at most five.
 function boardButtons(text: string) {
+  const v = /^---\n[\s\S]*?^actions: 2$[\s\S]*?\n---\n/m.test(text) ? /^v: (\d+)$/m.exec(text)?.[1] : undefined
   return boardActions(bodyOf(text)).slice(0, 5).map((b) => ({
     type: ComponentType.ActionRow,
-    components: b.options.map((o) => ({ type: ComponentType.Button, custom_id: `${BOARD_ACTION_PREFIX}${o.block}:${o.option}`, label: o.label, style: STYLE[o.style] })),
+    components: b.options.map((o) => ({ type: ComponentType.Button, custom_id: `${BOARD_ACTION_PREFIX}${v ? `${v}:` : ''}${o.block}:${o.option}`, label: o.label, style: STYLE[o.style] })),
   }))
 }
 
@@ -377,6 +378,11 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       const sessionId = bot.store.getState().roots[interaction.channelId]
       // Not a thread this bot serves: leave the click to the board's writer.
       if (!sessionId) return
+      // A versioned id names the version this bot last showed; any other is neither acted on nor acknowledged.
+      if (version !== undefined) {
+        const shown = (await bot.db.select({ version: table.version }).from(table).where(eq(table.thread_id, interaction.channelId)))[0]?.version
+        if (String(shown) !== version) return
+      }
       await interaction.deferUpdate().catch(() => undefined)
       const fail = (message: string) => interaction.followUp({ content: message, flags: MessageFlags.Ephemeral }).catch(() => undefined)
       if ((version !== undefined && !/^[1-9]\d{0,15}$/.test(version)) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(block) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(option)) return fail('This choice is no longer on the Board.')
@@ -445,8 +451,8 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
         const show = (r: Row, text: string | null) => display(bot, t, r, text, pin).catch((e: unknown) => e instanceof DiscordAPIError ? boardError(`The hub refused the Board (${e.status}): ${e.message}`) : e instanceof Error ? e : new Error(String(e)))
         let shown = await show(row, parsed?.text ?? null)
         // A hub before Vocorum phase 2 refuses the open field: publish the same version without it.
-        if (shown instanceof Error && doc?.open && parsed) {
-          const plain = renderBoard(doc.title, doc.markdown, v)
+        if (shown instanceof Error && parsed && (doc?.open || parsed.actions)) {
+          const plain = renderBoard(doc!.title, doc!.markdown, v, false, false)
           if (!(plain instanceof Error)) shown = await show({ ...row, applied: 0 }, plain.text)
         }
         if (shown instanceof Error) return shown
