@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum ff00bbef: src/workspace-board.ts from "// --- Masking"
+// Fork: copied unchanged from public Vocorum ea8568f2: src/workspace-board.ts from "// --- Masking"
 // through cleanBlock, then maskBlocks, and SECRET_NAME and SECRET_PATTERNS from src/discord/local.ts.
 // It is the hub's own masking, run before publishing so the hub stores exactly what Kimaki sent.
 import { blockText, checkBlock, readBlock, splitBoard, type Parsed } from './board-blocks.ts'
@@ -80,6 +80,10 @@ function nameStrength(name: string) {
   }
   return counted ? COUNTED : WEAK
 }
+// PASS alone, or with a word that makes it a test result. After a colon such a name is a label
+// far more often than a password, and nothing read colons before: there it is weak.
+const PASS_OUTCOMES = new Set(['rate', 'count', 'counts', 'total', 'percent', 'pct', 'ratio'])
+const passOutcome = (name: string) => { const parts = words(name); return parts.includes('pass') && parts.every(part => part === 'pass' || PASS_OUTCOMES.has(part)) }
 // Of those names, the ones whose value is several words by nature: a seed phrase, a passphrase.
 const PART = '[A-Z0-9_]{0,64}'
 const PHRASE_WORD = new RegExp(`^(?:${PART}MNEMONIC${PART}|(?:${PART}_)?(?:PASSPHRASE|SEEDS?)(?:_${PART})?)$`, 'i')
@@ -159,7 +163,7 @@ function maskAssigned(text: string) {
     let lead = m.index
     if (text[lead - 1] === '-') while (lead > 0 && m.index - lead < 64 && HYPHENATED.test(text[lead - 1]!)) lead--
     const name = lead < m.index ? text.slice(lead, m.index).replace(/-/g, '_') + m[1]! : m[1]!
-    const strength = nameStrength(name) || nameStrength(m[1]!)
+    let strength = nameStrength(name) || nameStrength(m[1]!)
     if (!strength) continue
     let at = ASSIGNED.lastIndex, sep = m[2]!
     if (sep === ':') {
@@ -169,6 +173,7 @@ function maskAssigned(text: string) {
       if (after && !after[1]) { ASSIGNED.lastIndex = TYPE.lastIndex; continue }
       if (after) { at = TYPE.lastIndex + after[0].length; sep = '=' }
     }
+    if (sep === ':' && passOutcome(name)) strength = WEAK
     const quote = QUOTED[text[at] ?? '']
     const start = quote ? at + 1 : at, rest = quote ?? BARE
     // Masked already (a key shape, or text the hub kept before): leave it as it is.
