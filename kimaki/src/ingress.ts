@@ -328,7 +328,13 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   // A coordinator channel has its root session under the channel ID.
   const coordinator = !thread && isCoordinatorChannel(bot, channelId)
   const sessionId = bot.store.getState().roots[thread?.id ?? (coordinator ? channelId : '')]
-  if (thread && !sessionId) return
+  if (thread && !sessionId) {
+    // A thread this bot opened has lost its session: say so instead of dropping the message.
+    if (thread.ownerId === bot.discord.user?.id && !message.author.bot) {
+      await message.reply({ content: formatError('This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+    }
+    return
+  }
   const author = { id: message.author.id, username: message.author.username }
   const reportError = async (error: Error) => {
     logger.error(`message ${message.id} failed`, error)
@@ -437,14 +443,22 @@ export type Ingress = ReturnType<typeof createIngress>
 export function createIngress() {
   const chains = new Map<string, Promise<void>>()
 
-  function serialize({ bot, channelId, task }: { bot: Bot; channelId: string; task: () => Promise<void> }) {
+  // `message`: the person's message the task delivers; a failure is answered in the thread.
+  function serialize({ bot, channelId, task, message }: { bot: Bot; channelId: string; task: () => Promise<void>; message?: Message }) {
+    const tell = (text: string) => message && !message.author.bot ? message.reply({ content: formatError(text), flags: NOTIFY_MESSAGE_FLAGS }).then(() => undefined, () => undefined) : undefined
     const previous = chains.get(channelId) ?? Promise.resolve()
     const next = previous.then(async () => {
       // gateway-proxy replays messages missed while offline right after READY,
       // often before the OpenCode connection and hydration are done.
       const ready = await bot.opencode.ready
-      if (ready instanceof Error) return logger.warn(`ingress skipped, OpenCode not ready`, ready)
-      await task().catch((error: Error) => logger.error(`ingress failed`, error))
+      if (ready instanceof Error) {
+        logger.warn(`ingress skipped, OpenCode not ready`, ready)
+        return tell('OpenCode is not available, so this message was not delivered. Send it again in a minute.')
+      }
+      await task().catch((error: Error) => {
+        logger.error(`ingress failed`, error)
+        return tell(`This message was not delivered: ${error.message}`)
+      })
     })
     chains.set(channelId, next)
     void next.then(() => {
@@ -477,7 +491,7 @@ export function createIngress() {
       if (message.type === MessageType.ChannelNameChange) return serialize({ bot, channelId: message.channelId, task: () => handleThreadRename(bot, message) })
       // Pins, joins, boosts and other system messages are never prompts.
       if (message.type !== MessageType.Default && message.type !== MessageType.Reply) return
-      serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message }) })
+      serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message }), message })
     })
     // Deleting a queued Discord message removes it from the queue.
     bot.discord.on(Events.MessageDelete, (message) => {
