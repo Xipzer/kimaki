@@ -134,7 +134,7 @@ test('only the owning root publishes, locked threads remain read-only, and a mis
   await b.discord.rest.patch(Routes.channel(id),{body:{locked:false}})
   // Unavailable only inside this disposable pair.
   const port = path.join(dirs[0],'lock-port'); await fs.rename(port,port+'.away')
-  try { expect((await lock(b,'panel',edit)).body).toMatchObject({v:1,peersPending:1}) } finally { await fs.rename(port+'.away',port) }
+  try { expect((await lock(b,'panel',edit)).body).toMatchObject({v:1,peersPending:1,notes:['Peer copy: the peer Kimaki did not answer.']}) } finally { await fs.rename(port+'.away',port) }
   expect(await carriers(a,id)).toHaveLength(0)
   expect((await lock(b,'panel',edit)).body).toMatchObject({v:1,changed:false,peersPending:0})
   expect((await carriers(a,id))[0]!.pinned).toBe(true); expect(await bytes((await carriers(b,id))[0]!)).toBe(await fixture())
