@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum src/board-blocks.ts (59ef2a8e), the shared
+// Fork: copied unchanged from public Vocorum src/board-blocks.ts (ff00bbef), the shared
 // validator for typed Board blocks. Keep it identical so Kimaki and the hub agree; the
 // contract is Vocorum docs/workspace-board-blocks.md.
 
@@ -248,18 +248,28 @@ function validate(kind: Kind, v: Obj): Block {
 
 export type Parsed = { block: Block } | { invalid: string }
 
-export function parseBlock(kind: string, body: string): Parsed {
+// A block body as the JSON object it holds, before any field is checked.
+export function readBlock(kind: string, body: string): { value: Record<string, unknown> } | { invalid: string } {
   if (!(BLOCK_KINDS as readonly string[]).includes(kind)) return { invalid: `Unknown block "${kind.slice(0, 24)}"` }
   if (overBlock(body)) return { invalid: `The ${kind} block is larger than ${BLOCK_BYTES / 1024} KiB` }
   let value: unknown
   try { value = JSON.parse(body) } catch { return { invalid: `The ${kind} block is not valid JSON` } }
-  if (!isObj(value)) return { invalid: `The ${kind} block is not a JSON object` }
+  return isObj(value) ? { value } : { invalid: `The ${kind} block is not a JSON object` }
+}
+
+// The fields of a block of a known kind, checked.
+export function checkBlock(kind: string, value: Record<string, unknown>): Parsed {
   try {
     return { block: clean(validate(kind as Kind, value) as Obj) as Block }
   } catch (error) {
     if (error instanceof Invalid) return { invalid: `The ${kind} block did not validate: ${error.message}` }
     return { invalid: `The ${kind} block did not validate` }
   }
+}
+
+export function parseBlock(kind: string, body: string): Parsed {
+  const read = readBlock(kind, body)
+  return 'value' in read ? checkBlock(kind, read.value) : read
 }
 
 // The fence rules match the board's section splitter and CommonMark: an opening line of three
@@ -308,18 +318,6 @@ export function splitBoard(markdown: string): Segment[] {
 export function blockText(block: Block) {
   const { kind, ...rest } = block
   return '```board:' + kind + '\n' + JSON.stringify(rest) + '\n```'
-}
-
-// Apply `fn` to every string of a validated block. Validated blocks are at most three levels
-// deep, so this never walks attacker-chosen nesting.
-export function mapStrings(block: Block, fn: (s: string) => string): Block {
-  const walk = (v: unknown, depth: number): unknown => {
-    if (typeof v === 'string') return fn(v)
-    if (depth > 4 || !v || typeof v !== 'object') return v
-    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1))
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'kind' || k === 'id' ? x : walk(x, depth + 1)]))
-  }
-  return walk(block, 0) as Block
 }
 
 // Decide, in document order, which fences draw as blocks: valid, within the per-board count,
