@@ -196,15 +196,15 @@ test('an actions choice sends its text as the person\'s next message once, from 
   expect(published.body).toMatchObject({ v:1, peersPending:0 })
   const [carrier] = await carriers(a,id)
   // Discord gets the same choices as real buttons on the carrier, and the open field in the header.
-  expect(carrier!.components?.flatMap(row => 'components' in row ? row.components.map(c => 'custom_id' in c ? c.custom_id : null) : [])).toEqual(['board:ask:ship','board:ask:wait'])
-  expect(await bytes(carrier!)).toContain('v: 1\nopen: true\n---\n')
+  expect(carrier!.components?.flatMap(row => 'components' in row ? row.components.map(c => 'custom_id' in c ? c.custom_id : null) : [])).toEqual(['board:1:ask:ship','board:1:ask:wait'])
+  expect(await bytes(carrier!)).toContain('v: 1\nopen: true\nactions: 2\n---\n')
   const users = async () => (await (await server.client()).message.list({ sessionID:session })).data.filter(m => m.type === 'user')
   if (!peer.view) {
     // A click on the hub copy reaches the hub bot, which hands it to the owner.
     const [copy] = await carriers(b,id)
-    await (peer.discord as typeof source.discord).thread(id).user(TEST_USER_ID).clickButton({ messageId:copy!.id, customId:'board:ask:ship' })
+    await (peer.discord as typeof source.discord).thread(id).user(TEST_USER_ID).clickButton({ messageId:copy!.id, customId:'board:1:ask:ship' })
   } else {
-    await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:ask:ship' })
+    await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:1:ask:ship' })
   }
   await expect.poll(async () => (await users()).some(m => JSON.stringify(m).includes('Ship the trays now.')), { timeout:15_000 }).toBe(true)
   // A versioned id for another version is refused; the current version's id is the same choice.
