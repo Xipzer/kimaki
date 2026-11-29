@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum src/board-blocks.ts (3b8c7577), the shared
+// Fork: copied unchanged from public Vocorum src/board-blocks.ts (a82eeb73), the shared
 // validator for typed Board blocks. Keep it identical so Kimaki and the hub agree; the
 // contract is Vocorum docs/workspace-board-blocks.md.
 
@@ -122,7 +122,8 @@ function time(v: unknown, name: string) {
 }
 function multiline(v: unknown, max: number, name: string) {
   if (typeof v !== 'string') return fail(`${name} must be text`)
-  const s = v.replace(/\r\n?/g, '\n').replace(/^\n+|\s+$/g, '')
+  // trimEnd, not /\s+$/: that pattern reads every run of spaces inside the text once per space in it.
+  const s = v.replace(/\r\n?/g, '\n').replace(/^\n+/, '').trimEnd()
   if (!s) return fail(`${name} is empty`)
   if (s.length > max) return fail(`${name} is longer than ${max} characters`)
   if (MULTILINE_CONTROL.test(s)) return fail(`${name} has control characters`)
@@ -217,7 +218,7 @@ function validate(kind: Kind, v: Obj): Block {
       fields(v, kind, ['title', 'lines', 'total', 'file'])
       const lines = list(v.lines, CAPS.logLines, 'lines').map((l) => {
         if (typeof l !== 'string' || l.length > CAPS.logLine || /[\x00-\x08\x0a-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(l)) fail(`log lines must be single lines of up to ${CAPS.logLine} characters`)
-        return (l as string).replace(/\s+$/, '')
+        return (l as string).trimEnd()
       })
       const total = optCount(v.total, 'total')
       if (total !== undefined && total < lines.length) fail('total must count at least the lines shown')
@@ -313,4 +314,33 @@ export function admit(parsed: Parsed, state: { blocks: number; ids: Set<string> 
   state.blocks++
   if (bid !== undefined) state.ids.add(bid)
   return parsed
+}
+
+// Phase 2. Kinds a writer may replace between publishes, one block at a time by its id.
+export const LIVE_KINDS: ReadonlySet<Kind> = new Set<Kind>(['step', 'steps', 'log', 'progress'])
+
+// The custom_id a board option click carries to the bot, as a Discord button would:
+// `board:<block id>:<option id>`, at most 71 characters.
+export const actionCustomId = (block: string, option: string) => `board:${block}:${option}`
+
+// The block with this id in a board body, as validated text, or null.
+export function findBlock(markdown: string, id: string): Block | null {
+  for (const segment of splitBoard(markdown)) {
+    if (!segment.fence) continue
+    const parsed = parseBlock(segment.fence.kind, segment.fence.body)
+    if ('block' in parsed && parsed.block.id === id) return parsed.block
+  }
+  return null
+}
+
+// A board body with live blocks put in place of the published ones of the same id and kind.
+export function withLive(markdown: string, live: Record<string, string>) {
+  if (!Object.keys(live).length) return markdown
+  return splitBoard(markdown).map((segment) => {
+    if (!segment.fence) return segment.text
+    const parsed = parseBlock(segment.fence.kind, segment.fence.body)
+    const id = 'block' in parsed ? parsed.block.id : undefined
+    const next = id !== undefined ? live[id] : undefined
+    return next !== undefined && fenceOf(next)?.kind === segment.fence.kind ? next : segment.text
+  }).join('\n')
 }
