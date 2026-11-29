@@ -29,7 +29,8 @@ const SECRET_NAME = '(?:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|MNEMONIC|PRIVATE)[A-Z
 // Everything the hub masks before storage, so it never rewrites what we sent: its secret
 // assignment line (also as a diff line) and its uppercase NAME=value rule, plus token shapes.
 const maskedAtHub = [
-  new RegExp(`^[ \\t]*[+\\- ]?[ \\t]*(?:export[ \\t]+)?${SECRET_NAME}[ \\t]*=`, 'im'),
+  // Unambiguous prefix: three optional runs that all take a space backtrack quadratically on a padded line.
+  new RegExp(`^[ \\t]*(?:[+\\-][ \\t]*)?(?:export[ \\t]+)?${SECRET_NAME}[ \\t]*=`, 'im'),
   new RegExp(`^(?:[A-Z][A-Z0-9_]*(?:KEY|PASS|SEED)[A-Z0-9_]*|(?=[A-Z])${SECRET_NAME})\\s*=\\s*\\S{8,}`, 'm'),
   /AIza[0-9A-Za-z_-]{35}|\b\d{8,10}:AA[A-Za-z0-9_-]{33}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|xox[baprs]-[\w-]{10,}|[MNO][A-Za-z\d_-]{23,25}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/,
 ]
