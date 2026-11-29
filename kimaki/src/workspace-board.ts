@@ -34,7 +34,7 @@ export const boardInput = z.discriminatedUnion('op', [
   .refine(x => x.op !== 'set' || (x.file !== undefined) !== (x.markdown !== undefined), 'Set needs exactly one Markdown body or project file.')
 type Input = z.infer<typeof boardInput>
 const optionId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/)
-export const chooseInput = z.object({ sessionId: id, block: optionId, option: optionId, userId: z.string().regex(/^\d{1,20}$/) }).strict()
+export const chooseInput = z.object({ sessionId: id, block: optionId, option: optionId, userId: z.string().regex(/^\d{1,20}$/), v: z.number().int().positive().optional() }).strict()
 const publicState = z.object({ v: z.number().int().safe().positive(), doc: z.object({ title: z.string().max(120), markdown: z.string().max(BOARD_LIMIT), open: z.literal(true).optional() }).strict().nullable() }).strict()
 type Published = z.infer<typeof publicState>
 // `notes`: typed blocks that show as text, were redacted or were left out (board-document.ts).
@@ -353,7 +353,8 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       const markdown = row.session_id === t.session && row.version && row.applied === row.version ? composed(row) : null
       const block = markdown ? boardActions(markdown).find(b => b.id === input.block) : undefined
       const option = block?.options.find(o => o.option === input.option)
-      if (!option) return boardError('This choice is no longer on the Board.')
+      // A versioned id answers only the version it was shown on.
+      if (!option || (input.v !== undefined && input.v !== row.version)) return boardError('This choice is no longer on the Board.')
       const key = `${row.thread_id}:${row.version}:${input.block}`
       const first = chosen.get(key)
       if (first) return boardError(first === input.userId ? 'You already chose.' : 'Someone already chose on this Board.')
@@ -369,12 +370,17 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
     choose,
     // A click on Discord (this bot owns the session) or on Vocorum (the hub bot, a peer, forwards it).
     async click(bot: Bot, interaction: ButtonInteraction) {
-      const [, block = '', option = ''] = interaction.customId.split(':')
-      await interaction.deferUpdate().catch(() => undefined)
+      // board:<block>:<option>, or board:<v>:<block>:<option> from a producer that opted in to
+      // versioned ids (Vocorum `actions: 2`); ids never contain ':'.
+      const parts = interaction.customId.slice(BOARD_ACTION_PREFIX.length).split(':')
+      const [version, block = '', option = ''] = parts.length === 3 ? parts : [undefined, ...parts]
       const sessionId = bot.store.getState().roots[interaction.channelId]
+      // Not a thread this bot serves: leave the click to the board's writer.
+      if (!sessionId) return
+      await interaction.deferUpdate().catch(() => undefined)
       const fail = (message: string) => interaction.followUp({ content: message, flags: MessageFlags.Ephemeral }).catch(() => undefined)
-      if (!sessionId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(block) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(option)) return fail('This choice is no longer on the Board.')
-      const input = { sessionId, block, option, userId: interaction.user.id }
+      if ((version !== undefined && !/^[1-9]\d{0,15}$/.test(version)) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(block) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(option)) return fail('This choice is no longer on the Board.')
+      const input = { sessionId, block, option, userId: interaction.user.id, ...(version !== undefined && { v: Number(version) }) }
       const own = await target(bot, { sessionId }, false)
       if (!(own instanceof Error)) {
         const r = await choose(bot, input)
@@ -382,7 +388,7 @@ export function createWorkspaceBoards({ pin, delayMs = 10_000 }: { pin: boolean;
       }
       const peer = await target(bot, { sessionId }, true)
       if (peer instanceof Error) return fail(peer.message)
-      const r = await peerCall(peer.owner, 'panel.choose', sessionId, { block, option, userId: interaction.user.id })
+      const r = await peerCall(peer.owner, 'panel.choose', sessionId, { block, option, userId: interaction.user.id, ...(version !== undefined && { v: Number(version) }) })
       if (!r || typeof r !== 'object' || !('ok' in r)) return fail(r && typeof r === 'object' && 'error' in r && typeof r.error === 'string' ? r.error : 'The Kimaki that owns this session is unavailable. Try again.')
     },
     async start(bot: Bot) {
