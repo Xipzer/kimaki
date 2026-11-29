@@ -17,7 +17,8 @@ test('exact completed attachment limit in UTF-8, including quoted title, version
   expect(renderBoard(title, body, 10)).toBeInstanceOf(Error)
   expect(renderBoard('bad\ntitle', 'body', 1)).toBeInstanceOf(Error)
   expect(renderBoard('Notes', '---\nv: 90\n---\nwrong', 1)).toBeInstanceOf(Error)
-  expect(renderBoard('Notes', 'API_TOKEN='+'invented', 1)).toBeInstanceOf(Error)
+  expect(renderBoard('Notes', 'API_TOKEN='+'invented', 1)).toMatchObject({ body: 'API_TOKEN=[redacted]' })
+  expect(renderBoard('API_TOKEN='+'invented', 'body', 1)).toBeInstanceOf(Error)
   expect(renderBoard('Notes', '\udb00', 1)).toBeInstanceOf(Error)
 })
 
@@ -75,11 +76,12 @@ test('a secret in one block redacts that block and never refuses the Board', () 
   const escaped = '```board:status\n{"items":[{"label":"Key","value":"\\u0041KIA' + 'A'.repeat(16) + '"}]}\n```'
   const doc = renderBoard('Secrets', `## Now\nBuilding\n${log}\n${diff}\n${escaped}`, 1)
   if (doc instanceof Error) throw doc
-  expect(doc.body).toContain('{"id":"build","redacted":true,"lines":["compiled","[redacted]","done"]}')
-  expect(doc.body).toContain('"patch":"@@ -1 +1 @@\\n-old\\n+[redacted]"')
+  expect(doc.body).toContain('{"id":"build","redacted":true,"lines":["compiled","export API_TOKEN=[redacted]","done"]}')
+  expect(doc.body).toContain('"patch":"@@ -1 +1 @@\\n-old\\n+const key = \\"[redacted]\\""')
   expect(doc.body).toContain('{"redacted":true,"items":[{"label":"Key","value":"[redacted]"}]}')
   expect(doc.notes).toEqual([1, 2, 3].map((n) => `Block ${n} (board:${['log', 'diff', 'status'][n - 1]}) had a secret; that part shows as [redacted].`))
-  expect(renderBoard('Secrets', 'Password: fixture', 1)).toBeInstanceOf(Error) // the author's own prose is still refused
+  // Prose keeps its words: only the value goes, and values that cannot be secrets stay.
+  expect(renderBoard('Secrets', 'Password: fixture-value and max_tokens=4096', 1)).toMatchObject({ body: 'Password: [redacted] and max_tokens=4096', notes: ['Some text had a secret; it shows as [redacted].'] })
 })
 
 test('only 40 blocks draw and ids are unique, in the hub order', () => {

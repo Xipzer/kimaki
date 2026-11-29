@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { admit, blockText, mapStrings, parseBlock, splitBoard, type Block } from './board-blocks.ts'
+import { admit, blockText, parseBlock, splitBoard } from './board-blocks.ts'
+import { cleanBlock, mask, maskBlocks } from './board-mask.ts'
 import { ConfigError } from './errors.ts'
 
 export const BOARD_NAME = 'board.panel.md'
@@ -18,67 +19,32 @@ export function reservedBoardFile(files?: readonly { name: string }[]) {
     ? boardError('board.panel.md is reserved. Use kimaki panel to publish a Board, or rename the ordinary attachment.') : null
 }
 
-// Refuse obvious credentials rather than sending even a masked original to Discord.
-// This is a last line of defence; an explicit, author-curated public body is required.
-const credential = /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-)?[\w-]{20,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|(?:mfa\.[\w-]{40,}|[\w-]{22,30}\.[\w-]{6}\.[\w-]{24,})|(?:0x)?[\da-f]{64})\b|(?:\b(?:password|passwd|mnemonic|seed[_ -]?phrase|private[_ -]?key|[\w-]*(?:api[_-]?key|access[_-]?token|bot[_-]?token|client[_-]?secret))\s*[:=]\s*\S|\bAuthorization:\s*(?:Bearer|Bot|Basic)\s+\S)/i
-
-// The hub's names of secret variables (Vocorum src/discord/local.ts SECRET_NAME, a82eeb73):
-// TOKEN, SECRET, PASSWORD, MNEMONIC or PRIVATE anywhere, or KEY(S), PASS…, PWD, SEED(S) as a
-// whole part between underscores (API_KEYS, DB_PASSWD; not KEYBOARD or PASSES). Each side is
-// bounded so a long name cannot backtrack quadratically.
-const NAME_PART = '[A-Z0-9_]{0,64}'
-const SECRET_NAME = `(?:${NAME_PART}(?:TOKEN|SECRET|PASSWORD|MNEMONIC|PRIVATE)${NAME_PART}|(?:${NAME_PART}_)?(?:KEYS?|PASS(?:WD|WDS|PHRASE|CODE)?|PWD|SEEDS?)(?:_${NAME_PART})?)`
-// Everything the hub masks before storage, so it never rewrites what we sent: its secret
-// assignment line (also as a diff line) and its uppercase NAME=value rule, plus token shapes.
-const maskedAtHub = [
-  // Unambiguous prefix: three optional runs that all take a space backtrack quadratically on a padded line.
-  new RegExp(`^[ \\t]*(?:[+\\-][ \\t]*)?(?:export[ \\t]+)?${SECRET_NAME}[ \\t]*=`, 'im'),
-  new RegExp(`^(?:[A-Z]${NAME_PART}(?:KEY|PASS|SEED)${NAME_PART}|(?=[A-Z])${SECRET_NAME})\\s*=\\s*\\S{8,}`, 'm'),
-  /AIza[0-9A-Za-z_-]{35}|\b\d{8,10}:AA[A-Za-z0-9_-]{33}|(?<!eyJ[A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|xox[baprs]-[\w-]{10,}|[MNO][A-Za-z\d_-]{23,25}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/,
-]
-
+// Kimaki masks exactly as the hub does before it stores a Board (board-mask.ts, vendored), so
+// both transports carry the same bytes: only a secret value becomes [redacted].
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDFFF]/u
 export function publicBoardText(s: string) {
-  // Match the hub's pre-storage masking too: never upload the original to the other transport.
-  return !credential.test(s) && !maskedAtHub.some((r) => r.test(s)) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDFFF]/u.test(s)
+  return !CONTROL.test(s) && mask(s) === s
 }
 
-const REMOVED = (kind: string) => `_A board:${kind} block was left out because it held a secret._`
-const publicStrings = (block: Block) => { let ok = true; mapStrings(block, (s) => { if (!publicBoardText(s)) ok = false; return s }); return ok }
-// Per line, so one secret in a log or patch does not take the rest with it; a diff line keeps its marker.
-const maskLines = (s: string) => s.split('\n').map((line) => (publicBoardText(line) ? line : line.replace(/^([+\- ]?).*$/s, '$1[redacted]'))).join('\n')
-
-// Typed blocks (Vocorum docs/workspace-board-blocks.md), in the hub's order: parse, mask, admit.
-// A valid block is written in the hub's canonical form, so the stored attachment keeps our bytes.
-// A secret in one block redacts that block (or leaves it out); it never refuses the publish.
+// The body as the hub stores it, with notes for the agent: blocks that show as text, blocks
+// the masking changed, masked prose, and blocks past the 40 drawn or with a repeated id.
 export function prepareBlocks(markdown: string): { body: string; notes: string[] } {
   const notes: string[] = []
   const state = { blocks: 0, ids: new Set<string>() }
-  let n = 0
-  const body = splitBoard(markdown).map((segment) => {
-    if (!segment.fence) return segment.text
+  let n = 0, prose = false
+  for (const segment of splitBoard(markdown)) {
+    if (!segment.fence) { if (mask(segment.text) !== segment.text) prose = true; continue }
     const { kind } = segment.fence, where = `Block ${++n} (board:${kind})`
-    const first = parseBlock(kind, segment.fence.body)
-    if (!('block' in first)) {
-      if (publicBoardText(segment.text)) { notes.push(`${where} is shown as text: ${first.invalid}.`); return segment.text }
-      notes.push(`${where} was left out: it did not validate and held a secret.`)
-      return REMOVED(kind)
-    }
-    let block = first.block
-    if (!publicStrings(block)) {
-      const { kind: _, ...masked } = mapStrings(block, maskLines)
-      const again = parseBlock(kind, JSON.stringify({ ...masked, redacted: true }))
-      if (!('block' in again) || !publicStrings(again.block)) { notes.push(`${where} was left out: it held a secret.`); return REMOVED(kind) }
-      notes.push(`${where} had a secret; that part shows as [redacted].`)
-      block = again.block
-    }
-    const admitted = admit({ block }, state)
-    if (!('block' in admitted)) { notes.push(`${where} is shown as text: ${admitted.invalid}.`); return segment.text }
-    return blockText(admitted.block)
-  }).join('\n')
-  return { body, notes }
+    const { parsed } = cleanBlock(kind, segment.fence.body)
+    if (!('block' in parsed)) { notes.push(`${where} is shown as text: ${parsed.invalid}.`); continue }
+    if (parsed.block.redacted && !/"redacted"\s*:\s*true/.test(segment.fence.body)) notes.push(`${where} had a secret; that part shows as [redacted].`)
+    const admitted = admit(parsed, state)
+    if (!('block' in admitted)) notes.push(`${where} is shown as text: ${admitted.invalid}.`)
+  }
+  if (prose) notes.push('Some text had a secret; it shows as [redacted].')
+  return { body: maskBlocks(markdown), notes }
 }
 
-// `open`: ask a person's desktop Vocorum to open the Workspace for this version (not in the digest).
 // `actions: 2` (Vocorum 252c9871 on): a Board with an answerable actions block asks for click ids that
 // carry the version, board:<v>:<block>:<option>. Decided by the body, so every copy agrees.
 export function renderBoard(title: string, markdown: string, v: number, open = false, versioned = true) {
@@ -88,7 +54,7 @@ export function renderBoard(title: string, markdown: string, v: number, open = f
   const raw = markdown.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
   if (!raw.trim() || /^---(?:\n|$)/.test(raw)) return boardError('Pass the public Markdown body without frontmatter. Kimaki writes the Board header.')
   const { body, notes } = prepareBlocks(raw)
-  if (!publicBoardText(title) || !publicBoardText(body)) return boardError('Board contains private credential material or invalid text. Publish a redacted summary.')
+  if (!publicBoardText(title) || CONTROL.test(body)) return boardError('The title holds a secret, or the Board has invalid text. Use a public title.')
   const actions = versioned && splitBoard(body).some((s) => s.fence?.kind === 'actions' && /"id"\s*:/.test(s.fence.body))
   const text = `---\npanel: board\ntitle: ${JSON.stringify(title)}\nv: ${v}\n${open ? 'open: true\n' : ''}${actions ? 'actions: 2\n' : ''}---\n${body}\n`
   if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 64 KiB including its UTF-8 header. Shorten it: attach a long diff, log or image to the thread and reference it from a summary block.')
