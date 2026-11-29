@@ -207,6 +207,9 @@ test('an actions choice sends its text as the person\'s next message once, from 
     await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:ask:ship' })
   }
   await expect.poll(async () => (await users()).some(m => JSON.stringify(m).includes('Ship the trays now.')), { timeout:15_000 }).toBe(true)
+  // A versioned id for another version is refused; the current version's id is the same choice.
+  await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:2:ask:wait' })
+  await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:1:ask:wait' })
   // The first choice of this version wins: a second click, here on Discord, is refused.
   await source.discord.thread(id).user(TEST_USER_ID).clickButton({ messageId:carrier!.id, customId:'board:ask:wait' })
   await sleep(1_500)
