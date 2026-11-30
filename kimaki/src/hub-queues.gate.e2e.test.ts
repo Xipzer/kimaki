@@ -1,0 +1,73 @@
+// Fork: queued and forked sends against a real Vocorum hub (agent-queues), from a local source
+// checkout in VOCORUM_BOARD_TEST_SOURCE (scripts/check-workspace-board.sh). Skipped without one.
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { DeterministicMatcher } from 'opencode-deterministic-provider'
+import { tsImport } from 'tsx/esm/api'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+
+import type { BotHandle } from './main.ts'
+import { seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, tempDataDir, textParts, waitFor, warmUp, type OpencodeTestServer } from './test/harness.ts'
+
+const source = process.env['VOCORUM_BOARD_TEST_SOURCE']
+const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), reply('fig-marker', 'fig ok')]
+const machine = 'queue-fixture'
+
+let temp: any, owner: any, server: OpencodeTestServer, bot: BotHandle | undefined
+const dataDir = tempDataDir()
+
+beforeAll(async () => {
+  if (!source) return
+  const { startTestHub, pairedDevice } = await tsImport(pathToFileURL(path.join(source, 'tests/helpers.ts')).href, import.meta.url)
+  temp = await startTestHub({ extensions: [] })
+  const { hub, config } = temp
+  const cred = await hub.store.addBot(machine); await hub.reload()
+  owner = await pairedDevice(hub)
+  await hub.twin.prisma.channel.create({ data: { id: '300000000000000001', type: 4, guildId: config.guildId, name: `Kimaki ${machine}` } })
+  await hub.twin.prisma.channel.create({ data: { id: '300000000000000002', type: 0, guildId: config.guildId, parentId: '300000000000000001', name: 'sample-project' } })
+  server = await startOpencodeTestServer({ matchers })
+  await seedProjectChannel({ dataDir, channelId: '300000000000000002', guildId: String(config.guildId), directory: server.projectDirectory })
+  await warmUp({ server })
+  bot = await startTestBot({ dataDir, server, twin: { discord: { restUrl: `${hub.localUrl}/api`, botUserId: String(config.botUserId), botToken: `${cred.clientId}:${cred.secret}` } } })
+}, 90_000)
+
+afterAll(async () => {
+  await bot?.stop()
+  await server?.stop()
+  await temp?.cleanup()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+test.skipIf(!source)('queue, move first, remove and fork through the hub', async () => {
+  const { hub } = temp
+  const send = (channel: string, json: Record<string, unknown>) => owner.json(`/client/channels/${channel}/messages`, { method: 'POST', json })
+  const extra = async (id: string) => { const m = await hub.twin.prisma.message.findUniqueOrThrow({ where: { id } }); return m.extra ? JSON.parse(m.extra) : {} }
+  const texts = async (channel: string) => (await hub.twin.prisma.message.findMany({ where: { channelId: channel } })).map((m: any) => m.content).join('\n')
+  const act = (thread: string, item: string, action: string) => owner.json(`/client/threads/${thread}/queue/actions`, { method: 'POST', json: { item, action } })
+
+  await send('300000000000000002', { content: 'Busy slow-marker' })
+  const thread = (await waitFor({ label: 'thread', timeout: 15_000, check: async () => (await hub.twin.prisma.channel.findFirst({ where: { parentId: '300000000000000002', type: 11 } })) })).id as string
+  await waitFor({ label: 'run started', timeout: 15_000, check: async () => (await texts(thread)).includes('*using ') || null })
+  await waitFor({ label: 'send choice offered', check: async () => hub.sessions.summaryOf(thread)?.sendChoice === true || null })
+
+  const apple = await send(thread, { content: 'apple-marker', delivery: 'queue' })
+  const pear = await send(thread, { content: 'pear-marker', delivery: 'queue' })
+  const listed = await waitFor({ label: 'both listed', check: async () => { const q = await owner.json(`/client/threads/${thread}/queue`); return q.items?.length === 2 && q.vouched ? q : null } })
+  expect(listed.items.map((i: any) => i.messageId)).toEqual([apple.id, pear.id])
+
+  expect(await act(thread, `m${pear.id}`, 'first')).toEqual({ custom_id: `queue:first:m${pear.id}`, result: 'done' })
+  await waitFor({ label: 'pear first', check: async () => (await owner.json(`/client/threads/${thread}/queue`)).items?.[0]?.messageId === pear.id || null })
+  expect(await act(thread, `m${apple.id}`, 'remove')).toEqual({ custom_id: `queue:remove:m${apple.id}`, result: 'done' })
+  await waitFor({ label: 'apple removed', check: async () => (await extra(apple.id)).delivery_outcome === 'removed' || null })
+  await waitFor({ label: 'pear delivered', timeout: 20_000, check: async () => (await extra(pear.id)).delivery_outcome === 'delivered' || null })
+  // Once delivered it is out of the list, so the hub refuses the action itself.
+  const late = await owner.fetch(`/client/threads/${thread}/queue/actions`, { method: 'POST', json: { item: `m${pear.id}`, action: 'remove' } })
+  expect([late.status, (await late.json()).reason]).toEqual([404, 'gone'])
+
+  const fig = await send(thread, { content: 'fig-marker', delivery: 'fork' })
+  const forked = await waitFor({ label: 'fork thread reported', timeout: 20_000, check: async () => { const e = await extra(fig.id); return e.fork_thread ? e : null } })
+  expect(forked).toMatchObject({ delivery: 'fork', delivery_outcome: 'delivered' })
+  await waitFor({ label: 'fork answered', timeout: 20_000, check: async () => (await texts(forked.fork_thread)).includes('fig ok') || null })
+})

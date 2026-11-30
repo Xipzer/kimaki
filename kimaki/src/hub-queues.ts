@@ -211,6 +211,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const queued = inbox.filter((i) => i.type === 'user' && i.delivery === 'queue')
     const at = queued.findIndex((i) => itemIdOf(i.id) === id)
     if (at <= 0) return
+    const others = queued.map((i) => itemIdOf(i.id)).filter((i) => i !== id)
     for (const item of queued) {
       if (itemIdOf(item.id) === id || item.type !== 'user') continue
       const cancelled = await cancelQueuedPrompt(b, { threadId, inboxID: item.id })
@@ -222,6 +223,13 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
         ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill.id })) }), ...(metadata && { metadata }),
       }))
       if (again instanceof Error) return again
+    }
+    // The report waits until the thread's view holds every item again (or the run took them).
+    for (let i = 0; i < 40; i++) {
+      const view = b.store.getState().threads[threadId]
+      const listed = new Set(view ? queuedItems(view).map((p) => itemIdOf(p.inboxID)) : [])
+      if (others.every((o) => listed.has(o) || outcomes.get(o)?.outcome === 'delivered')) return
+      await new Promise((resolve) => setTimeout(resolve, 50))
     }
   }
 

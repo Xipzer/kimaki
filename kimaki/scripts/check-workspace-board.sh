@@ -16,4 +16,4 @@ version=${version#opencode v}
 case "$version" in 2.2.6|2.2.7) ;; *) echo 'Requires OpenCode 2.2.6 or 2.2.7.' >&2; exit 1;; esac
 echo "OpenCode $version; disposable loopback peers"
 "${clean[@]}" ./node_modules/.bin/tsc
-"${clean[@]}" ./node_modules/.bin/vitest run src/board-document.test.ts src/workspace-board.e2e.test.ts
+"${clean[@]}" ./node_modules/.bin/vitest run src/board-document.test.ts src/workspace-board.e2e.test.ts src/hub-queues.gate.e2e.test.ts
