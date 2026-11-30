@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum src/board-blocks.ts (ff00bbef), the shared
+// Fork: copied unchanged from public Vocorum src/board-blocks.ts (67989375), the shared
 // validator for typed Board blocks. Keep it identical so Kimaki and the hub agree; the
 // contract is Vocorum docs/workspace-board-blocks.md.
 
@@ -32,6 +32,10 @@ export type Failure = { name: string; message?: string }
 export type Option = { id: string; label: string; send: string; style: 'primary' | 'secondary' | 'danger' }
 export type Series = { name: string; values: number[] }
 export type Cell = string | number | null
+// The ledger of a person's requests: each message of theirs and what it asked for. Draft kind.
+export type AskState = 'open' | 'doing' | 'done' | 'waiting-you' | 'waiting-agent' | 'not-doing'
+export type Ask = { id: string; text: string; state: AskState; note?: string }
+export type RequestItem = { id: string; at: string; words: string; message?: string; asks: Ask[] }
 
 // Every kind also takes an optional stable `id` (for later partial updates and actions) and
 // `redacted: true` (the producer or the hub removed a secret from it).
@@ -50,18 +54,20 @@ export type Block = Common & (
   | { kind: 'preview'; title: string; url?: string; shots: string[]; note?: string }
   | { kind: 'log'; title?: string; lines: string[]; total?: number; file?: string }
   | { kind: 'actions'; prompt?: string; options: Option[] }
+  | { kind: 'requests'; items: RequestItem[] }
 )
 export type Kind = Block['kind']
 
-export const BLOCK_KINDS: readonly Kind[] = ['step', 'steps', 'status', 'progress', 'files', 'diff', 'tests', 'table', 'chart', 'image', 'preview', 'log', 'actions']
+export const BLOCK_KINDS: readonly Kind[] = ['step', 'steps', 'status', 'progress', 'files', 'diff', 'tests', 'table', 'chart', 'image', 'preview', 'log', 'actions', 'requests']
 // Kinds that read better across the whole plane than in a column.
-export const WIDE: ReadonlySet<Kind> = new Set<Kind>(['step', 'steps', 'diff', 'table', 'chart', 'log', 'preview', 'actions'])
+export const WIDE: ReadonlySet<Kind> = new Set<Kind>(['step', 'steps', 'diff', 'table', 'chart', 'log', 'preview', 'actions', 'requests'])
 
 export const CAPS = {
   label: 120, detail: 200, tool: 40, statusItems: 12, statusLabel: 40, statusValue: 120, progressItems: 6,
   files: 60, path: 240, steps: 40, patch: 12_000, patchLines: 400, patchLine: 400, failures: 20, failure: 400,
   columns: 8, rows: 100, cell: 160, series: 3, points: 60, chartLabel: 20, shots: 3, url: 400, logLines: 200,
   logLine: 300, options: 4, optionId: 32, optionLabel: 48, send: 500, fileName: 160,
+  requests: 40, asks: 12, words: 200, ask: 160, note: 160,
 } as const
 
 class Invalid extends Error {}
@@ -109,6 +115,7 @@ function item(v: unknown, name: string, allowed: readonly string[]): Obj {
 }
 const TONES = ['ok', 'warn', 'bad', 'info', 'muted'] as const
 const STATES = ['pending', 'running', 'done', 'failed', 'skipped'] as const
+export const ASK_STATES = ['open', 'doing', 'done', 'waiting-you', 'waiting-agent', 'not-doing'] as const
 const tone = (v: unknown) => (v === undefined ? undefined : pick(v, TONES, 'tone'))
 // Media and full copies are thread attachments named by filename: never a path or a URL.
 function fileName(v: unknown, name = 'file') {
@@ -243,6 +250,31 @@ function validate(kind: Kind, v: Obj): Block {
       })
       return { kind, ...common, prompt: opt(v.prompt, CAPS.detail, 'prompt'), options }
     }
+    case 'requests': {
+      fields(v, kind, ['items'])
+      // One id space for the block: an item and an ask are each found by theirs.
+      const ids = new Set<string>()
+      const own = (value: unknown, what: string) => {
+        const oid = id(value) ?? fail(`each ${what} needs an id`)
+        if (ids.has(oid)) fail('item and ask ids must differ')
+        ids.add(oid)
+        return oid
+      }
+      const items = list(v.items, CAPS.requests, 'items').map((x) => {
+        const o = item(x, 'items', ['id', 'at', 'words', 'message', 'asks'])
+        if (o.message !== undefined && (typeof o.message !== 'string' || !/^[1-9]\d{0,19}$/.test(o.message))) fail('message must be the id of a message')
+        const asks = list(o.asks, CAPS.asks, 'asks').map((y) => {
+          const a = item(y, 'asks', ['id', 'text', 'state', 'note'])
+          const state = pick(a.state, ASK_STATES, 'state', 'open')
+          const note = opt(a.note, CAPS.note, 'note')
+          // Waiting says on what.
+          if (note === undefined && (state === 'waiting-you' || state === 'waiting-agent')) fail(`a ${state} ask needs a note saying what it waits on`)
+          return clean({ id: own(a.id, 'ask'), text: text(a.text, CAPS.ask, 'text'), state, note })
+        })
+        return clean({ id: own(o.id, 'item'), at: time(o.at, 'at') ?? fail('at is required'), words: text(o.words, CAPS.words, 'words'), message: o.message as string | undefined, asks })
+      })
+      return { kind, ...common, items }
+    }
   }
 }
 
@@ -376,4 +408,9 @@ export function blockFiles(block: Block): string[] {
   if (block.kind === 'image') return [block.file]
   if (block.kind === 'preview') return block.shots
   return (block.kind === 'diff' || block.kind === 'tests' || block.kind === 'log') && block.file !== undefined ? [block.file] : []
+}
+
+// The messages a block names: a requests item's message.
+export function blockMessages(block: Block): string[] {
+  return block.kind === 'requests' ? block.items.flatMap((i) => (i.message ? [i.message] : [])) : []
 }
