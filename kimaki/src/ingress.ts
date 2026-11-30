@@ -50,8 +50,11 @@ import { parseTextMessage, type Route } from './routes.ts'
 import { primaryAgents, startCoordinator, startSession } from './sessions.ts'
 import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceMediaType, type AttachmentLike } from './voice.ts'
 import { attachmentName, type VoiceNote } from './voice-note.ts'
+import { createDeliveries, withDelivery } from './delivery.ts'
 
 const logger = createLogger('INGRESS')
+// Fork (delivery.ts): the send choice a Vocorum hub puts beside a message.
+const deliveries = createDeliveries()
 // Later messages of the channel wait for downloads (createIngress).
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const VOICE_RETRY_PREFIX = 'voice_retry:'
@@ -366,7 +369,9 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     ? await voiceRoute(bot, { message, attachment: voice, directory, inSession: Boolean(sessionId), onRetry: (text) => void status.retrying(text) })
     : null
   if (spoken instanceof Error) return routeError(spoken)
-  const route = spoken?.route ?? parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null)
+  const parsed = spoken?.route ?? parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null)
+  // Queue and fork need a session to wait for or fork from: only a thread honours them.
+  const route = parsed && thread ? withDelivery(parsed, deliveries.of(message.id)) : parsed
   await status?.clear()
   if (!route) return
   const input = { author, messageId: message.id, files, voiceNote: spoken?.voiceNote }
@@ -474,6 +479,7 @@ export function createIngress() {
   }
 
   function register(bot: Bot) {
+    deliveries.watch(bot.discord)
     // A starter voice note lives in the project channel, not in its new thread. Its
     // copy is still keyed by the starter message's ID. Ignore unrelated channels.
     const hasMirrorSource = async (message: Pick<Message, 'id' | 'channelId' | 'attachments'>) => {
