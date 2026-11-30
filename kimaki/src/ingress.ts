@@ -341,6 +341,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   const author = { id: message.author.id, username: message.author.username }
   const reportError = async (error: Error) => {
     logger.error(`message ${message.id} failed`, error)
+    if (thread) bot.features.queues.undelivered(thread.id, message.id, error.message)
     await message.reply({ content: formatError(error.message), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
   }
 
@@ -371,7 +372,9 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   if (spoken instanceof Error) return routeError(spoken)
   const parsed = spoken?.route ?? parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null)
   // Queue and fork need a session to wait for or fork from: only a thread honours them.
-  const route = parsed && thread ? withDelivery(parsed, deliveries.of(message.id)) : parsed
+  const delivery = thread ? deliveries.of(message.id) : undefined
+  const route = parsed && delivery ? withDelivery(parsed, delivery) : parsed
+  if (thread && delivery) bot.features.queues.chose(thread.id, message.id)
   await status?.clear()
   if (!route) return
   const input = { author, messageId: message.id, files, voiceNote: spoken?.voiceNote }
@@ -421,7 +424,10 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     return
   }
 
+  const forking = delivery === 'fork' && route.kind === 'btw'
+  if (forking) bot.features.queues.forking(thread.id, message.id)
   const result = await dispatch(bot, { ...input, conversation: thread, route })
+  if (forking) bot.features.queues.forked(thread.id, message.id, result && !(result instanceof Error) ? result.threadId : null)
   if (result instanceof Error) return reportError(result)
   if (!result) return
   const note =
@@ -450,7 +456,11 @@ export function createIngress() {
 
   // `message`: the person's message the task delivers; a failure is answered in the thread.
   function serialize({ bot, channelId, task, message }: { bot: Bot; channelId: string; task: () => Promise<void>; message?: Message }) {
-    const tell = (text: string) => message && !message.author.bot ? message.reply({ content: formatError(text), flags: NOTIFY_MESSAGE_FLAGS }).then(() => undefined, () => undefined) : undefined
+    const tell = (text: string) => {
+      if (!message || message.author.bot) return
+      if (message.channel.isThread()) bot.features.queues.undelivered(message.channelId, message.id, text)
+      return message.reply({ content: formatError(text), flags: NOTIFY_MESSAGE_FLAGS }).then(() => undefined, () => undefined)
+    }
     const previous = chains.get(channelId) ?? Promise.resolve()
     const next = previous.then(async () => {
       // gateway-proxy replays messages missed while offline right after READY,
@@ -545,5 +555,10 @@ export function createIngress() {
     serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message, statusMessage: status }) })
   }
 
-  return { register, retry, holdThread }
+  // A message the hub's Retry sends again, with its original delivery choice.
+  function redeliver(bot: Bot, message: Message) {
+    serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message }), message })
+  }
+
+  return { register, retry, holdThread, redeliver }
 }

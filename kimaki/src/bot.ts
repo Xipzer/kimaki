@@ -17,6 +17,7 @@ import type { EffectsRunner } from './effects.ts'
 import { ConfigError, DbError, DiscordError, OpenCodeError, OpenCodeUnavailableError } from './errors.ts'
 import type { EventLoop } from './event-loop.ts'
 import type { Ingress } from './ingress.ts'
+import type { HubQueues } from './hub-queues.ts'
 import type { WorkspaceBoards } from './workspace-board.ts'
 import type { OpenCodeClient, OpencodeConnection } from './opencode-server.ts'
 import type { Route } from './routes.ts'
@@ -50,6 +51,7 @@ export type BotFeatures = {
   voiceCalls: VoiceCalls
   ingress: Ingress
   boards: WorkspaceBoards
+  queues: HubQueues
 }
 
 export type Bot = {

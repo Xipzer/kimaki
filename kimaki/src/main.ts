@@ -31,6 +31,7 @@ import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
 import { createWorkspaceBoards } from './workspace-board.ts'
+import { createHubQueues } from './hub-queues.ts'
 import { channelDefaults, createPluginWait, refreshCliContext } from './sessions.ts'
 import { createInteractionRegistry, registerSlashCommands } from './slash-commands.ts'
 import { createSleepLock } from './sleeps.ts'
@@ -259,7 +260,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     home: options.home ?? null,
     peerDataDirs: (options.peerDataDirs ?? []).map((dir) => path.resolve(dir)),
     hubUrl,
-    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards },
+    // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
+    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, queues: createHubQueues({ hubUrl: privateGateway }) },
   }
   if (bot.peerDataDirs.length > 0) mirror.adopt = (sessionId, held) => adoptPeerSession(bot, { sessionId, held })
   const scheduler = createScheduler({
@@ -271,6 +273,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   lock.handle((route, input, signal) => runLockRoute(bot, { route: route.slice('/kimaki/'.length), input, signal }))
   // Before login: gateway-proxy replays missed messages right after READY.
   ingress.register(bot)
+  const stopQueues = bot.features.queues.start(bot)
+  cleanup.defer(async () => stopQueues())
   voiceCalls.register(bot)
   coordinatorNotes.register(bot)
   if (options.sortChannels) {
