@@ -8,8 +8,9 @@
 //   reasoning.started ─▶ start ───────────▶ clock starts; after SHOW_AFTER_MS post
 //   reasoning.delta   ─▶ update (headline) ─▶   "-# thinking · 6s · <headline>",
 //                                               edited every EDIT_EVERY_MS
-//   reasoning.ended   ─▶ end ─────────────▶ shown: the line is deleted, so a finished
-//                                           turn leaves no trace; never shown: nothing
+//   reasoning.ended   ─▶ end ─────────────▶ shown: verbosity "tools" keeps it as
+//                                           "-# thought · 34s · <headline>", verbosity
+//                                           "text" deletes it; never shown: nothing
 //
 // The executor's timer drives the line, so models that stream no reasoning
 // summary (most GPT steps) still show elapsed time.
@@ -26,7 +27,8 @@ const HEADLINE_CHARS = 140
 // Reducer state of the open root reasoning block.
 export type Thinking = { key: string; text: string; headline: string }
 
-export type ThinkingEffect = { type: 'thinking'; key: string; phase: 'start' | 'update' | 'end' | 'tick'; headline: string }
+// `keep`: on end, the line stays as a finished "thought" line instead of being deleted.
+export type ThinkingEffect = { type: 'thinking'; key: string; phase: 'start' | 'update' | 'end' | 'tick'; headline: string; keep?: boolean }
 
 // The latest **heading** of the summary (OpenAI style), else its latest sentence.
 export function headline(text: string): string {
@@ -50,16 +52,16 @@ export function thinkingDelta(thinking: Thinking, delta: string): ThinkingEffect
   return { type: 'thinking', key: thinking.key, phase: 'update', headline: next }
 }
 
-export function thinkingEnded(thinking: Thinking, text: string | null): ThinkingEffect {
+export function thinkingEnded(thinking: Thinking, text: string | null, keep = false): ThinkingEffect {
   const final = text ? headline(text.slice(-BUFFER_CHARS)) : thinking.headline
-  return { type: 'thinking', key: thinking.key, phase: 'end', headline: final || thinking.headline }
+  return { type: 'thinking', key: thinking.key, phase: 'end', headline: final || thinking.headline, ...(keep && { keep }) }
 }
 
 // --- executor side
 
-export function statusLine({ startedAt, now, headline: head }: { startedAt: number; now: number; headline: string }): UiMessage {
+export function statusLine({ startedAt, now, headline: head, done = false }: { startedAt: number; now: number; headline: string; done?: boolean }): UiMessage {
   const seconds = Math.max(1, Math.round((now - startedAt) / 1000))
-  const label = `thinking · ${seconds}s`
+  const label = `${done ? 'thought' : 'thinking'} · ${seconds}s`
   return textOnly(asSubtext(head ? `${label} · ${head}` : label))
 }
 
@@ -123,7 +125,9 @@ export function createThinkingLines({
       // end
       lines.delete(effect.key)
       if (line.timer) cancel(line.timer)
-      if (line.messageId) await remove(line.messageId)
+      if (!line.messageId) return
+      if (effect.keep) await edit(line.messageId, statusLine({ startedAt: line.startedAt, now: now(), headline: line.headline, done: true }))
+      else await remove(line.messageId)
     },
     clear(): void {
       for (const line of lines.values()) if (line.timer) cancel(line.timer)
