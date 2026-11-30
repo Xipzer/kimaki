@@ -1,5 +1,5 @@
 // Fork: a slow reasoning block shows a live "thinking" line in the thread,
-// edited in place and deleted when the block ends, so the finished thread has no trace of it.
+// edited in place; when the block ends it stays as "thought · Ns" at tools verbosity.
 
 import fs from 'node:fs'
 import type { DeterministicMatcher } from 'opencode-deterministic-provider'
@@ -64,7 +64,7 @@ afterAll(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
-test('a slow reasoning block shows a live thinking line, gone once the answer is posted', async () => {
+test('a slow reasoning block shows a live thinking line, kept as a finished thought line at tools verbosity', async () => {
   const { discord, channelId } = twin
   await discord.channel(channelId).user(TEST_USER_ID).sendMessage({ content: 'think-marker please' })
   const thread = await discord.channel(channelId).waitForThread({ timeout: 8_000 })
@@ -77,12 +77,13 @@ test('a slow reasoning block shows a live thinking line, gone once the answer is
   await waitForFooter({ discord, threadId: thread.id })
   const text = await discord.thread(thread.id).text()
   expect(text).toContain('answer after thinking')
-  expect(text).not.toMatch(/-# (thinking|thought for)/)
+  expect(text).not.toMatch(/-# thinking/)
+  expect(text).toMatch(/^-# thought · \d+s · (Reading the question|Choosing an answer)$/m)
 })
 
 
 // Most GPT steps stream no reasoning summary: the line still shows elapsed time.
-test('reasoning without a summary still shows elapsed time, then the line is deleted', async () => {
+test('reasoning without a summary still shows elapsed time, then stays as a thought line', async () => {
   const { discord, channelId } = twin
   const before = new Set((await discord.channel(channelId).getThreads()).map((thread) => thread.id))
   await discord.channel(channelId).user(TEST_USER_ID).sendMessage({ content: 'silent-marker please' })
@@ -95,5 +96,6 @@ test('reasoning without a summary still shows elapsed time, then the line is del
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
   expect(shown).toBe(true)
-  expect(await discord.thread(thread.id).text()).not.toMatch(/-# (thinking|thought for)/)
+  await waitFor({ label: 'finished thought line', check: async () => /^-# thought · \d+s$/m.test(await discord.thread(thread.id).text()) || null })
+  expect(await discord.thread(thread.id).text()).not.toMatch(/-# thinking/)
 })

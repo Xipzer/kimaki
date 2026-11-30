@@ -466,9 +466,9 @@ function applyOpencode({ draft, event, prefs, emit }: Context & { event: V2Event
 }
 
 // Fork: a run that ends mid-reasoning finalizes its status line.
-function closeThinking({ draft, emit }: Context) {
+function closeThinking({ draft, prefs, emit }: Context) {
   if (!draft.thinking) return
-  emit(thinkingEnded(draft.thinking, null))
+  emit(thinkingEnded(draft.thinking, null, prefs.verbosity === 'tools'))
   draft.thinking = null
 }
 
@@ -539,7 +539,7 @@ function applyRoot(context: Context & { event: V2Event }) {
     }
     case 'session.reasoning.ended': {
       if (draft.thinking?.key !== `thinking:${event.data.assistantMessageID}:${event.data.ordinal}`) return
-      emit(thinkingEnded(draft.thinking, event.data.text ?? null))
+      emit(thinkingEnded(draft.thinking, event.data.text ?? null, prefs.verbosity === 'tools'))
       draft.thinking = null
       return
     }
