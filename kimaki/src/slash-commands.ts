@@ -65,6 +65,7 @@ import { worktreeRoutes } from './commands/worktree-commands.ts'
 import { ConfigError, DiscordError } from './errors.ts'
 import { asSubtext } from './format-parts.ts'
 import { canUseKimaki, voiceRetryRoutes } from './ingress.ts'
+import { queueActionRoutes } from './hub-queues.ts'
 import {
   authorOf,
   replyError,
@@ -160,6 +161,7 @@ export function createInteractionRegistry(): InteractionRegistry {
     permissionRoutes,
     createQuestionHandlers(),
     voiceRetryRoutes,
+    queueActionRoutes,
     catalogRoutes(),
   ])
 }
