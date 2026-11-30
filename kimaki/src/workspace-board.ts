@@ -103,6 +103,8 @@ function boardButtons(text: string) {
 
 // Use the existing authenticated native message transport on each side. Replace the
 // entire attachment set on PATCH. Only Unknown Message permits a replacement POST.
+// A lost creation older than this is not looked for in the thread's history (fork).
+const STALE_NONCE_MS = 10 * 60_000
 async function display(bot: Bot, t: Target, row: Row, text: string | null, pin: boolean) {
   let prior = row.message_id ? await t.thread.messages.fetch({ message: row.message_id, force: true }).catch((e: unknown) => missing(e) ? null : Promise.reject(e)) : null
   // The process may have lost the POST response. Recover only this exact bot's
@@ -116,6 +118,11 @@ async function display(bot: Bot, t: Target, row: Row, text: string | null, pin: 
       const confirmed = text !== null && row.create_version === row.version && prior.attachments.size === 1 && file?.name === BOARD_NAME && file.size === Buffer.byteLength(text)
       row.applied = confirmed ? row.version : 0
       row.attachment_id = confirmed ? file.id : null
+    } else if (Date.now() - Number.parseInt(row.create_nonce.split('.')[0]!, 36) > STALE_NONCE_MS) {
+      // A creation this old is past any nonce check: if it was lost, a new post is the only way
+      // on, and if it landed, its board is replaced by the new one.
+      row.create_nonce = null
+      row.create_version = null
     } else if (recent.size === 100 && recent.last()!.createdTimestamp >= Number.parseInt(row.create_nonce.split('.')[0]!, 36)) {
       return boardError('Cannot confirm the previous Board creation in recent thread history. Check the existing carrier before retrying.')
     }

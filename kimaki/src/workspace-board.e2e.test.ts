@@ -9,7 +9,8 @@ import { Routes, type APIMessage } from 'discord.js'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { openDb } from './db.ts'
 import type { BotHandle } from './main.ts'
-import { thread_sessions } from './schema.ts'
+import { thread_sessions, workspace_boards } from './schema.ts'
+import { eq } from 'drizzle-orm'
 import { boardReceiver } from './test/board-receiver.ts'
 import { BOARD_LIMIT } from './board-document.ts'
 import { TEST_USER_ID, freePort, seedProjectChannel, scriptedTurn, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
@@ -174,6 +175,24 @@ test('a lost successful create receipt is recovered without a second POST or ano
   expect((await lock(a,'panel',edit)).body).toMatchObject({v:1,messageId:sent!.id,changed:false,peersPending:0})
   const repaired = await carriers(a,id); expect(repaired).toHaveLength(1); expect(repaired[0]!.edited_timestamp).toBeNull()
   expect(await bytes((await carriers(b,id))[0]!)).toBe(await fixture())
+})
+
+test('a peer copy whose earlier creation is long lost posts anew instead of refusing', async () => {
+  const id = threads[4], edit = { ...author, sessionId:sessions[4] }
+  // The hub copy remembers a creation from two days ago that never landed.
+  for (const m of await carriers(b,id)) await b.discord.rest.delete(Routes.channelMessage(id, m.id))
+  const old = `${(Date.now() - 2 * 86_400_000).toString(36)}.${'0'.repeat(16)}`
+  await b.db.update(workspace_boards).set({ message_id:null, applied:0, create_nonce:old, create_version:1 }).where(eq(workspace_boards.thread_id,id))
+  // More than a page of later talk, so the old creation cannot be looked up any more.
+  const twin = (peer.discord as { prisma?: TestTwin['discord']['prisma'] }).prisma
+  if (twin) for (let i = 0; i < 101; i++) {
+    const snowflake = ((BigInt(Date.now() - 1_420_070_400_000) << 22n) + BigInt(i)).toString()
+    await twin.message.create({ data: { id:snowflake, channelId:id, authorId:peer.discord.botUserId, content:`chatter ${i}`, type:0, embeds:'[]', attachments:'[]' } })
+  }
+  const published = (await lock(a,'panel',{ ...edit, markdown:'## Now\nA long-lost carrier is replaced.' })).body
+  expect(published).toMatchObject({ peersPending:0 })
+  await expect.poll(async () => (await carriers(b,id)).length).toBe(1)
+  expect(await Promise.all((await carriers(b,id)).map(bytes))).toContainEqual(expect.stringContaining('A long-lost carrier is replaced.'))
 })
 
 test('a Board of exactly the cap round trips; oversized and non-panel file commands cannot publish', async () => {
