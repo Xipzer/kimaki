@@ -1,0 +1,328 @@
+// Fork: queues and sleeps reported to a Vocorum hub (its docs/agent-queues.md), and the hub's
+// queue buttons answered.
+//
+//   gateway READY ─▶ POST /hub/hello {features:["delivery"]} ─ ok ─▶ PUT /hub/queues (every thread)
+//   view or sleep change ─▶ (debounced) PUT /hub/queues/:thread {seq, items, left, sleep}
+//   button queue:<remove|first|retry>:<item id> ─▶ deferred update (type 6), outcome started|gone
+//
+// The list is OpenCode's inbox as the thread views hold it, plus messages Kimaki could not
+// deliver and fork messages whose thread is being made. An item's id comes from the inbox id
+// (msg_discord_<message> ─▶ m<message>), so an edit or a move, which enqueue again, keep it.
+
+import path from 'node:path'
+import { createClient } from '@libsql/client'
+import { Events, Routes, type ButtonInteraction } from 'discord.js'
+import type { V2Event } from '@opencode/client'
+
+import { rootSession, type Bot } from './bot.ts'
+import type { InteractionRoutes } from './interaction-context.ts'
+import { createLogger } from './logger.ts'
+import { cancelQueuedPrompt } from './prompt.ts'
+import { discordMessageId, queuedItems, type PendingInput } from './queue.ts'
+import { oc } from './bot.ts'
+
+const logger = createLogger('QUEUES')
+
+export const QUEUE_ACTION_PREFIX = 'queue:'
+const FLUSH_MS = 300
+const SLEEP_POLL_MS = 15_000
+const KEEP = 500
+
+export type QueueFrom = { kind: 'person'; userId: string; name: string } | { kind: 'agent' | 'routine' | 'button'; name: string }
+export type QueueItem = { id: string; messageId?: string; from?: QueueFrom; text?: string; queuedAt: number; undelivered?: string }
+type Outcome = 'delivered' | 'removed' | 'dropped'
+type Left = { id: string; outcome: Outcome; thread?: string; messageId?: string }
+type Sleep = { until: number; reason: string } | null
+type Report = { seq: number; items: QueueItem[]; left: Left[]; sleep: Sleep }
+
+export function itemIdOf(inboxID: string): string {
+  const message = inboxID.match(/^msg_discord_(\d+)/)
+  return message ? `m${message[1]}` : inboxID.replace(/_f\d+$/, '').slice(0, 64)
+}
+
+const clip = (s: string, n: number) => s.length > n ? `${s.slice(0, n - 1)}…` : s
+
+function bounded<K, V>(map: Map<K, V>, key: K, value: V) {
+  map.delete(key)
+  map.set(key, value)
+  if (map.size > KEEP) map.delete(map.keys().next().value!)
+}
+
+export type HubQueues = ReturnType<typeof createHubQueues>
+
+export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
+  let bot: Bot | null = null
+  let on = false
+  let lastSeq = 0
+  const seq = () => (lastSeq = Math.max(Date.now(), lastSeq + 1))
+  const sent = new Map<string, { items: Map<string, QueueItem>; body: string }>()
+  const left = new Map<string, Left[]>()
+  const firstSeen = new Map<string, number>()
+  // Item id -> how it left OpenCode's inbox, with the thread it was in.
+  const outcomes = new Map<string, { outcome: 'delivered' | 'removed'; thread: string | null }>()
+  // Messages sent with a delivery choice, by thread: a "left" may name one never listed.
+  const chosen = new Map<string, string>()
+  const forks = new Map<string, Map<string, QueueItem>>()
+  const undelivered = new Map<string, Map<string, QueueItem & { messageId: string }>>()
+  // Threads whose inbox is being reordered: their next report waits for the move to end.
+  const moving = new Set<string>()
+  const timers = new Map<string, NodeJS.Timeout>()
+  let sleeps = new Map<string, Sleep>()
+
+  async function call(method: 'POST' | 'PUT', pathname: string, body: unknown) {
+    if (!bot || !hubUrl) return null
+    return fetch(`${hubUrl}${pathname}`, {
+      method, headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+    }).catch((error: Error) => { logger.warn(`hub ${method} ${pathname}`, error); return null })
+  }
+
+  function fromOf(p: PendingInput): QueueFrom {
+    if (p.mirror) return { kind: 'person', userId: p.mirror.userId, name: clip(p.mirror.username, 80) }
+    if (p.echo && /routine/i.test(p.echo)) return { kind: 'routine', name: clip(p.username ?? 'Routine', 80) }
+    return { kind: 'agent', name: clip(p.username ?? 'Kimaki', 80) }
+  }
+
+  function itemOf(p: PendingInput): QueueItem {
+    const id = itemIdOf(p.inboxID)
+    if (!firstSeen.has(id)) bounded(firstSeen, id, Date.now())
+    const messageId = (p.messageId && discordMessageId(p.messageId)) ?? p.mirror?.messageId
+    return { id, ...(messageId && { messageId }), from: fromOf(p), text: clip(p.text, 160), queuedAt: firstSeen.get(id)! }
+  }
+
+  function listOf(threadId: string): QueueItem[] {
+    const view = bot?.store.getState().threads[threadId]
+    const items = view ? queuedItems(view).map(itemOf) : []
+    const ids = new Set(items.map((i) => i.id))
+    for (const extra of [...(forks.get(threadId)?.values() ?? []), ...(undelivered.get(threadId)?.values() ?? [])]) {
+      if (!ids.has(extra.id)) { items.push(extra); ids.add(extra.id) }
+    }
+    return items
+  }
+
+  function reportOf(threadId: string): Report {
+    const items = listOf(threadId)
+    const ids = new Set(items.map((i) => i.id))
+    const gone = [...(sent.get(threadId)?.items.values() ?? [])].filter((i) => !ids.has(i.id))
+    const out = left.get(threadId) ?? []
+    for (const item of gone) {
+      if (out.some((l) => l.id === item.id)) continue
+      out.push({ id: item.id, outcome: outcomes.get(item.id)?.outcome ?? 'dropped', ...(item.messageId && { messageId: item.messageId }) })
+    }
+    // A message sent with a choice that OpenCode took before it was ever listed.
+    for (const [id, o] of outcomes) {
+      if (o.thread !== threadId || ids.has(id) || out.some((l) => l.id === id) || sent.get(threadId)?.items.has(id)) continue
+      const messageId = id.startsWith('m') ? id.slice(1) : null
+      if (messageId && chosen.get(messageId) === threadId) { out.push({ id, outcome: o.outcome, messageId }); chosen.delete(messageId) }
+    }
+    return { seq: 0, items, left: out, sleep: sleeps.get(threadId) ?? null }
+  }
+
+  function remember(threadId: string, report: Report, body: string) {
+    sent.set(threadId, { items: new Map(report.items.map((i) => [i.id, i])), body })
+    left.delete(threadId)
+  }
+
+  async function flush(threadId: string) {
+    timers.delete(threadId)
+    if (!on || moving.has(threadId)) return
+    const report = reportOf(threadId)
+    const body = JSON.stringify({ items: report.items, sleep: report.sleep })
+    if (report.left.length === 0 && sent.get(threadId)?.body === body) return
+    if (report.left.length === 0 && !sent.has(threadId) && report.items.length === 0 && !report.sleep) return
+    report.seq = seq()
+    const response = await call('PUT', `/hub/queues/${threadId}`, report)
+    if (!response?.ok) {
+      if (response) logger.warn(`queue report of ${threadId}: ${response.status} ${(await response.text().catch(() => '')).slice(0, 160)}`)
+      left.set(threadId, report.left)
+      return
+    }
+    remember(threadId, report, body)
+  }
+
+  function changed(threadId: string, wait = FLUSH_MS) {
+    if (!on || timers.has(threadId)) return
+    timers.set(threadId, setTimeout(() => void flush(threadId), wait).unref())
+  }
+
+  async function readSleeps() {
+    if (!bot) return
+    const thread = Object.fromEntries(Object.entries(bot.store.getState().roots).map(([t, s]) => [s, t]))
+    const next = new Map<string, Sleep>()
+    for (const dir of [bot.dataDir, ...bot.peerDataDirs]) {
+      const client = createClient({ url: `file:${path.join(dir, 'kimaki.db')}` })
+      const read = await client.execute("SELECT session_id, wake_at, reason FROM session_sleeps WHERE status = 'planned'").catch((error: Error) => error)
+      client.close()
+      if (read instanceof Error) continue
+      for (const row of read.rows) {
+        const t = thread[String(row['session_id'])]
+        const until = Date.parse(String(row['wake_at']))
+        if (t && Number.isFinite(until)) next.set(t, { until, reason: clip(row['reason'] ? String(row['reason']) : '', 80) })
+      }
+    }
+    const before = sleeps
+    sleeps = next
+    for (const t of new Set([...before.keys(), ...next.keys()])) {
+      if (JSON.stringify(before.get(t) ?? null) !== JSON.stringify(next.get(t) ?? null)) changed(t)
+    }
+  }
+
+  async function hello() {
+    const response = await call('POST', '/hub/hello', { features: ['delivery'] })
+    on = !!response?.ok
+    if (!on) {
+      if (response && response.status !== 404) logger.warn(`hub hello: ${response.status}`)
+      return
+    }
+    await readSleeps()
+    sent.clear()
+    const state = bot!.store.getState()
+    const threads = new Set([...Object.keys(state.threads), ...sleeps.keys(), ...forks.keys(), ...undelivered.keys(), ...left.keys()])
+    const reports = [...threads].map((thread) => ({ thread, report: reportOf(thread) }))
+      .filter(({ report }) => report.items.length > 0 || report.sleep || report.left.length > 0)
+    const body = { threads: reports.map(({ thread, report }) => ({ thread, ...report, seq: seq() })) }
+    const swept = await call('PUT', '/hub/queues', body)
+    if (!swept?.ok) { logger.warn(`queue sweep: ${swept?.status ?? 'no answer'}`); return }
+    for (const { thread, report } of reports) remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep }))
+    logger.log(`hub queues: hello accepted, ${reports.length} thread(s) reported`)
+  }
+
+  function observe(event: V2Event) {
+    if (event.type !== 'session.inbox.delivered' && event.type !== 'session.inbox.cancelled' && event.type !== 'session.inbox.delivery.changed') return
+    if (event.type === 'session.inbox.delivery.changed' && event.data.delivery !== 'steer') return
+    const thread = bot?.store.getState().sessionThreads[event.data.sessionID] ?? null
+    const id = itemIdOf(event.data.inboxID)
+    // A cancel during a move or an edit is followed by the same id enqueued again.
+    bounded(outcomes, id, { outcome: event.type === 'session.inbox.cancelled' ? 'removed' : 'delivered', thread })
+    if (thread) changed(thread)
+  }
+
+  async function answer(interaction: ButtonInteraction, outcome?: 'started' | 'gone') {
+    await interaction.client.rest.post(Routes.interactionCallback(interaction.id, interaction.token), {
+      body: { type: 6, ...(outcome && { data: { outcome } }) }, auth: false,
+    }).catch((error: Error) => logger.warn(`queue action answer`, error))
+  }
+
+  // Cancel every queued item but `id` and enqueue them again in their order, behind it.
+  async function moveFirst(b: Bot, threadId: string, id: string) {
+    const sessionId = rootSession(b, threadId)
+    if (sessionId instanceof Error) return sessionId
+    const inbox = await oc(b, 'session.inbox.list', (client) => client.session.inbox.list({ sessionID: sessionId }))
+    if (inbox instanceof Error) return inbox
+    const queued = inbox.filter((i) => i.type === 'user' && i.delivery === 'queue')
+    const at = queued.findIndex((i) => itemIdOf(i.id) === id)
+    if (at <= 0) return
+    for (const item of queued) {
+      if (itemIdOf(item.id) === id || item.type !== 'user') continue
+      const cancelled = await cancelQueuedPrompt(b, { threadId, inboxID: item.id })
+      if (cancelled instanceof Error) return cancelled
+      const { text, files = [], skills = [], metadata } = item.payload
+      const again = await oc(b, 'session.prompt', (client) => client.session.prompt({
+        sessionID: sessionId, id: `${item.id.replace(/_f\d+$/, '')}_f${Date.now()}`, text, delivery: 'queue',
+        files: files.map((f) => ({ uri: f.source.type === 'uri' ? f.source.uri : `data:${f.mime};base64,${f.data}`, ...(f.name && { name: f.name }) })),
+        ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill.id })) }), ...(metadata && { metadata }),
+      }))
+      if (again instanceof Error) return again
+    }
+  }
+
+  async function act(b: Bot, interaction: ButtonInteraction) {
+    const [action = '', id = ''] = interaction.customId.slice(QUEUE_ACTION_PREFIX.length).split(/:(.*)/s)
+    const threadId = interaction.channelId
+    if (!b.store.getState().roots[threadId] && !undelivered.get(threadId)?.has(id)) return
+    const view = b.store.getState().threads[threadId]
+    const queued = view ? queuedItems(view).find((p) => itemIdOf(p.inboxID) === id) : undefined
+    const failed = undelivered.get(threadId)?.get(id)
+    const forking = forks.get(threadId)?.has(id)
+    const started = forking || outcomes.get(id)?.outcome === 'delivered'
+    if (action === 'retry') {
+      if (!failed) return answer(interaction, queued || started ? 'started' : 'gone')
+      await answer(interaction)
+      undelivered.get(threadId)!.delete(id)
+      changed(threadId)
+      const message = await interaction.channel?.messages.fetch(failed.messageId).catch(() => null)
+      if (message) b.features.ingress.redeliver(b, message)
+      return
+    }
+    if (action === 'remove' && failed) {
+      await answer(interaction)
+      undelivered.get(threadId)!.delete(id)
+      left.set(threadId, [...(left.get(threadId) ?? []), { id, outcome: 'removed', messageId: failed.messageId }])
+      return changed(threadId)
+    }
+    if (!queued) return answer(interaction, started ? 'started' : 'gone')
+    await answer(interaction)
+    if (action === 'remove') {
+      const result = await cancelQueuedPrompt(b, { threadId, inboxID: queued.inboxID })
+      if (result instanceof Error) logger.warn(`remove ${id} from ${threadId}`, result)
+      return
+    }
+    if (action !== 'first') return
+    moving.add(threadId)
+    const result = await moveFirst(b, threadId, id).finally(() => moving.delete(threadId))
+    if (result instanceof Error) logger.warn(`move ${id} first in ${threadId}`, result)
+    // The moved items were cancelled and enqueued again: they did not leave.
+    for (const p of queuedItems(b.store.getState().threads[threadId] ?? { inbox: [] })) {
+      const o = outcomes.get(itemIdOf(p.inboxID))
+      if (o?.outcome === 'removed') outcomes.delete(itemIdOf(p.inboxID))
+    }
+    changed(threadId)
+  }
+
+  return {
+    start(b: Bot) {
+      bot = b
+      if (!hubUrl) return () => undefined
+      const onReady = () => void hello()
+      b.discord.on(Events.ShardReady, onReady)
+      if (b.discord.isReady()) onReady()
+      const off = b.opencode.subscribe(observe)
+      let views = b.store.getState().threads
+      const unsubscribe = b.store.subscribe((state) => {
+        if (state.threads === views) return
+        const before = views
+        views = state.threads
+        for (const [t, v] of Object.entries(state.threads)) if (before[t]?.inbox !== v.inbox) changed(t)
+      })
+      const poll = setInterval(() => void (on && readSleeps()), SLEEP_POLL_MS)
+      poll.unref()
+      return () => {
+        on = false
+        b.discord.off(Events.ShardReady, onReady)
+        off(); unsubscribe(); clearInterval(poll)
+        for (const t of timers.values()) clearTimeout(t)
+        timers.clear()
+      }
+    },
+    // A message sent with a choice: its outcome is reported even if it was never listed.
+    chose(threadId: string, messageId: string) {
+      if (!on) return
+      bounded(chosen, messageId, threadId)
+    },
+    forking(threadId: string, messageId: string) {
+      if (!on) return
+      const map = forks.get(threadId) ?? new Map<string, QueueItem>()
+      map.set(`m${messageId}`, { id: `m${messageId}`, messageId, queuedAt: Date.now() })
+      forks.set(threadId, map)
+      changed(threadId, 0)
+    },
+    forked(threadId: string, messageId: string, thread: string | null) {
+      forks.get(threadId)?.delete(`m${messageId}`)
+      if (thread) left.set(threadId, [...(left.get(threadId) ?? []), { id: `m${messageId}`, outcome: 'delivered', thread, messageId }])
+      changed(threadId, 0)
+    },
+    undelivered(threadId: string, messageId: string, reason: string) {
+      if (!on) return
+      const map = undelivered.get(threadId) ?? new Map()
+      map.set(`m${messageId}`, { id: `m${messageId}`, messageId, queuedAt: Date.now(), undelivered: clip(reason, 80) })
+      undelivered.set(threadId, map)
+      forks.get(threadId)?.delete(`m${messageId}`)
+      changed(threadId, 0)
+    },
+    sleepChanged: () => void (on && readSleeps()),
+    act,
+  }
+}
+
+export const queueActionRoutes: InteractionRoutes = {
+  buttons: { [QUEUE_ACTION_PREFIX]: (bot, interaction) => bot.features.queues.act(bot, interaction) },
+}

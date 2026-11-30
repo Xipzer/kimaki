@@ -111,6 +111,7 @@ export async function cancelSleep(bot: Bot, sessionId: string): Promise<void> {
   })
   if (cancelled instanceof Error) return logger.warn(cancelled)
   if (cancelled.length > 0) logger.log(`sleep of session ${sessionId} cancelled by new input`)
+  if (cancelled.length > 0) bot.features.queues.sleepChanged()
 }
 
 // `kimaki sleep`. One planned sleep per session; a new one replaces the old (new delivery ID).
@@ -147,6 +148,7 @@ export async function createSleep(
   if (saved instanceof Error) return saved
   bot.eventLoop.dispatch(threadId, { type: 'kimaki.sleep' })
   logger.log(`session ${root} sleeps until ${new Date(wakeAt).toISOString()}`)
+  bot.features.queues.sleepChanged()
   const texted = turnTexted(bot.store.getState().threads[threadId])
   return { sessionId: root, threadId, wakeAt: new Date(wakeAt).toISOString(), output: sleepOutput({ wakeAt, reason: why, texted }) }
 }

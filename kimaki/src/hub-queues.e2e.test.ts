@@ -1,0 +1,90 @@
+// Fork: queues reported to a Vocorum hub and its queue buttons (docs/agent-queues.md there).
+import fs from 'node:fs'
+import type { DeterministicMatcher } from 'opencode-deterministic-provider'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+
+import type { BotHandle } from './main.ts'
+import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForBotMessageContaining, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
+
+const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok')]
+
+type Call = { method: string; path: string; body: any }
+const calls: Call[] = []
+let server: OpencodeTestServer
+let twin: TestTwin
+let bot: BotHandle
+const dataDir = tempDataDir()
+
+beforeAll(async () => {
+  ;[server, twin] = await Promise.all([startOpencodeTestServer({ matchers }), startTwin({ gateway: true })])
+  const origin = new URL(twin.discord.restUrl).origin, originalFetch = globalThis.fetch
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString())
+    if (url.origin !== origin || !/^\/hub\/(hello|queues)/.test(url.pathname)) return originalFetch(input, init)
+    calls.push({ method: init?.method ?? 'GET', path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : null })
+    return Response.json(url.pathname === '/hub/hello' ? { features: ['delivery'] } : { threads: 0, emptied: 0, refused: [] })
+  })
+  await seedProjectChannel({ dataDir, channelId: twin.channelId, guildId: twin.discord.guildId, directory: server.projectDirectory })
+  await warmUp({ server })
+  bot = await startTestBot({ dataDir, twin, server })
+  bot.discord.prependListener('raw', (packet: { t?: string; d?: { content?: string; delivery?: string } }) => {
+    if (packet.t === 'MESSAGE_CREATE' && packet.d?.content?.includes('[queue]')) packet.d.delivery = 'queue'
+  })
+}, 60_000)
+
+afterAll(async () => {
+  await bot?.stop()
+  await Promise.all([server?.stop(), twin?.stop()])
+  vi.restoreAllMocks()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+const reports = (thread: string) => calls.filter((c) => c.method === 'PUT' && c.path === `/hub/queues/${thread}`).map((c) => c.body)
+const waitReport = (thread: string, label: string, check: (body: any) => boolean) =>
+  waitFor({ label, timeout: 15_000, check: async () => reports(thread).find(check) ?? null })
+
+async function click(thread: string, customId: string) {
+  const messages = await twin.discord.thread(thread).getMessages()
+  const { id } = await twin.discord.simulateButtonClick({ channelId: thread, userId: TEST_USER_ID, messageId: messages.at(-1)!.id, customId, guildId: twin.discord.guildId })
+  const response = await waitFor({ label: `answer to ${customId}`, check: async () => {
+    const row = await twin.discord.prisma.interactionResponse.findUnique({ where: { interactionId: id } })
+    return row?.acknowledged ? row : null
+  } })
+  return { type: response?.type, data: response?.data ? JSON.parse(response.data) : null }
+}
+
+test('hello, then the queue as it changes, and the queue buttons', async () => {
+  await waitFor({ label: 'hello and sweep', check: async () => calls.some((c) => c.path === '/hub/hello') && calls.some((c) => c.path === '/hub/queues') || null })
+  expect(calls.find((c) => c.path === '/hub/hello')?.body).toEqual({ features: ['delivery'] })
+
+  await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Busy slow-marker' })
+  const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 8_000 })).id
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread, text: '*using ' })
+  const user = twin.discord.thread(thread).user(TEST_USER_ID)
+  const apple = await user.sendMessage({ content: 'apple-marker [queue]' })
+  const pear = await user.sendMessage({ content: 'pear-marker [queue]' })
+  const ids = (body: any) => body.items.map((i: any) => i.messageId)
+  const both = await waitReport(thread, 'both queued', (b) => b.items.length === 2)
+  expect(ids(both)).toEqual([apple.id, pear.id])
+  expect(both.items[0]).toMatchObject({ id: `m${apple.id}`, messageId: apple.id })
+
+  expect(await click(thread, `queue:first:m${pear.id}`)).toEqual({ type: 6, data: null })
+  await waitReport(thread, 'pear first', (b) => b.items.length === 2 && ids(b)[0] === pear.id)
+  // A move keeps every item: nothing is reported as gone.
+  expect(reports(thread).flatMap((b) => b.left)).toEqual([])
+
+  expect(await click(thread, `queue:remove:m${apple.id}`)).toEqual({ type: 6, data: null })
+  const removed = await waitReport(thread, 'apple removed', (b) => b.left.some((l: any) => l.id === `m${apple.id}`))
+  expect(removed.left).toEqual([{ id: `m${apple.id}`, outcome: 'removed', messageId: apple.id }])
+  expect(ids(removed)).toEqual([pear.id])
+
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread, text: 'pear ok' })
+  await waitReport(thread, 'pear delivered', (b) => b.left.some((l: any) => l.id === `m${pear.id}` && l.outcome === 'delivered'))
+  expect(await click(thread, `queue:remove:m${pear.id}`)).toEqual({ type: 6, data: { outcome: 'started' } })
+  expect(await click(thread, 'queue:remove:mnothing')).toEqual({ type: 6, data: { outcome: 'gone' } })
+  // seq only grows.
+  const seqs = reports(thread).map((b) => b.seq)
+  expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+  expect(new Set(seqs).size).toBe(seqs.length)
+})
