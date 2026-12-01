@@ -181,9 +181,28 @@ test('execution failure shows the error and no footer, interrupt shows nothing',
         "type": "typing",
       },
       {
+        "key": "run-resume:muo062yv",
+        "messages": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "custom_id": "run-resume:muo062yv:network",
+                    "label": "Resume",
+                    "style": 1,
+                    "type": 2,
+                  },
+                ],
+                "type": 1,
+              },
+            ],
+            "content": "-# ✗ rate limited by provider",
+          },
+        ],
         "notify": true,
-        "text": "-# ✗ rate limited by provider",
-        "type": "send",
+        "replyTo": null,
+        "type": "show",
       },
       {
         "idle": 1790766552199,

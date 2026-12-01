@@ -1,0 +1,76 @@
+// Fork: a Resume button on the line of a run that failed (idea 4). Named run-resume so it never
+// meets /resume, which binds a session to a new thread.
+//
+//   session.execution.failed ─▶ failure line + buttons, key run-resume:<attempt>
+//     custom_id run-resume:<attempt>:<cause>[:<providerID/modelID>]
+//     cause network ─ Resume            (transport, 5xx, overload, anything not known)
+//           blocked ─ Resume on <model> (select of the other configured models)
+//           login   ─ How to log in + Resume
+//           request ─ Resume when a note fixes it (prefill), else no button
+//   press ─▶ type 6 ─▶ [switch model] ─▶ session.synthetic(note, resume: true)
+//   synthetic enqueued (both chats) ─▶ line edited: buttons gone, "Resumed by <name>"
+//   any other run starts first      ─▶ line edited: "A newer run started"
+//
+// OpenCode 2.2.7 cannot start a run without input, so the model gets one hidden synthetic note.
+// Nothing resumes on its own: only a press.
+
+import { ButtonStyle } from 'discord.js'
+
+import { asSubtext, button, buttonRow, formatError, selectRow, textOnly, type ModelRef, type UiMessage } from './format-parts.ts'
+
+export const RUN_RESUME_PREFIX = 'run-resume:'
+export type Cause = 'network' | 'blocked' | 'login' | 'request'
+export type Failure = { attempt: string; cause: Cause; text: string; message: string; model: string | null }
+type StructuredError = { type: string; message: string; status?: number }
+
+export function causeOf(error: StructuredError): { cause: Cause; resumable: boolean } {
+  if (error.type === 'provider.content-filter') return { cause: 'blocked', resumable: true }
+  if (error.type === 'provider.auth' || error.status === 401) return { cause: 'login', resumable: true }
+  // A conversation ending on the model's own message: the note is a new user turn, which fixes it.
+  if (/prefill/i.test(error.message)) return { cause: 'request', resumable: true }
+  if (error.type === 'provider.invalid-request' || error.type === 'compaction.failed' || (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)) {
+    return { cause: 'request', resumable: false }
+  }
+  return { cause: 'network', resumable: true }
+}
+
+export const resumeKey = (attempt: string) => `${RUN_RESUME_PREFIX}${attempt}`
+
+// The failure line as first shown: the error and what pressing does.
+export function failureMessage({ failure, models }: { failure: Failure; models: Readonly<Record<string, { name: string }>> }): UiMessage {
+  const id = (cause: Cause, extra = '') => `${RUN_RESUME_PREFIX}${failure.attempt}:${cause}${extra}`
+  const { cause } = failure
+  if (cause === 'blocked') {
+    const others = Object.entries(models).filter(([ref]) => ref !== failure.model).slice(0, 25)
+    const content = `${failure.text}\n${asSubtext('The provider blocked this reply, so the same model would be blocked again. Pick another model to resume on.')}`
+    if (others.length === 0) return textOnly(content)
+    return { content, components: [selectRow({ customId: id('blocked'), placeholder: 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] }
+  }
+  if (cause === 'login') {
+    return { content: `${failure.text}\n${asSubtext('The login expired. Log in again, then resume.')}`, components: [buttonRow([button({ customId: id('login'), label: 'How to log in' }), button({ customId: id('network'), label: 'Resume', style: ButtonStyle.Primary })])] }
+  }
+  if (cause === 'request' && !/prefill/i.test(failure.message)) return textOnly(failure.text)
+  return { content: failure.text, components: [buttonRow([button({ customId: id(cause), label: 'Resume', style: ButtonStyle.Primary })])] }
+}
+
+export function newFailure({ error, at, model }: { error: StructuredError; at: number; model: ModelRef | null }): Failure {
+  return { attempt: at.toString(36), cause: causeOf(error).cause, text: formatError(error.message), message: error.message, model: model ? `${model.providerID}/${model.id}` : null }
+}
+
+// The line after it no longer applies: buttons gone, what happened under the error.
+export function settledMessage(failure: Failure, line: string): UiMessage {
+  return textOnly(`${failure.text}\n${asSubtext(line)}`)
+}
+
+export function resumeNote(failure: Failure): string {
+  return `The previous run stopped on an error (${failure.message.replace(/\s+/g, ' ').slice(0, 200)}). Nothing else happened since. Continue the task from where it stopped.`
+}
+
+// The note carries this so both chats can show who resumed it.
+export type ResumeMark = { attempt: string; by: string; model?: string }
+export function readResumeMark(metadata: Readonly<Record<string, unknown>> | undefined): ResumeMark | null {
+  const mark = metadata?.['kimakiResume']
+  if (!mark || typeof mark !== 'object') return null
+  const { attempt, by, model } = mark as Record<string, unknown>
+  return typeof attempt === 'string' && typeof by === 'string' ? { attempt, by, ...(typeof model === 'string' && { model }) } : null
+}
