@@ -150,6 +150,8 @@ export type ThreadView = {
   thinking: Thinking | null
   // Fork: the last root run failed and its Resume button is live (run-resume.ts).
   failure: Failure | null
+  // Fork: models this thread ran on, newest first (run-resume.ts orders its choices by them).
+  recentModels: readonly string[]
   // Questions and permission requests waiting for the user (root and children).
   forms: Readonly<Record<string, PendingForm>>
   permissions: Readonly<Record<string, PendingPermission>>
@@ -242,6 +244,8 @@ export type Prefs = {
   verbosity: Verbosity
   // "providerID/modelID" -> display name and context window size in tokens.
   models: Readonly<Record<string, { name: string; context: number }>>
+  // Fork (run-resume.ts): models offered first after the thread's own, as providerID/id.
+  preferredModels?: readonly string[]
 }
 
 const RETRY_NOTICE_INTERVAL_MS = 10_000
@@ -285,6 +289,7 @@ export function emptyView({
     commandPending: null,
     thinking: null,
     failure: null,
+    recentModels: [],
     forms: {},
     permissions: {},
   }
@@ -518,6 +523,8 @@ function applyRoot(context: Context & { event: V2Event }) {
       const { providerID, id, variant } = event.data.model
       draft.turn ??= newTurn(event.created)
       draft.turn.model = { providerID, id, ...(variant && { variant }) }
+      const ref = `${providerID}/${id}`
+      if (draft.recentModels[0] !== ref) draft.recentModels = [ref, ...draft.recentModels.filter((m) => m !== ref)].slice(0, 8)
       draft.turn.agent = event.data.agent
       if (draft.bannerPending) emit({ type: 'send', text: formatBanner({ model: event.data.model, agent: event.data.agent, coordinator: draft.coordinator }) })
       draft.bannerPending = false
@@ -622,7 +629,7 @@ function applyRoot(context: Context & { event: V2Event }) {
       // Fork (run-resume.ts): the error line carries a Resume button fitted to its cause.
       const failure = newFailure({ error: event.data.error, at: event.created, model })
       draft.failure = failure
-      emit({ type: 'show', key: resumeKey(failure.attempt), messages: [failureMessage({ failure, models: prefs.models })], replyTo: null, notify: true })
+      emit({ type: 'show', key: resumeKey(failure.attempt), messages: [failureMessage({ failure, models: prefs.models, first: [...draft.recentModels, ...(prefs.preferredModels ?? [])] })], replyTo: null, notify: true })
       emit({ type: 'viewed', sessionId: draft.sessionId, idle: event.created })
       return
     }
