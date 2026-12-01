@@ -66,6 +66,7 @@ import { ConfigError, DiscordError } from './errors.ts'
 import { asSubtext } from './format-parts.ts'
 import { canUseKimaki, voiceRetryRoutes } from './ingress.ts'
 import { queueActionRoutes } from './hub-queues.ts'
+import { runResumeRoutes } from './run-resume-press.ts'
 import {
   authorOf,
   replyError,
@@ -162,6 +163,7 @@ export function createInteractionRegistry(): InteractionRegistry {
     createQuestionHandlers(),
     voiceRetryRoutes,
     queueActionRoutes,
+    runResumeRoutes,
     catalogRoutes(),
   ])
 }

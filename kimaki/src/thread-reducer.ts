@@ -33,6 +33,7 @@ import type {
 
 import type { Verbosity } from './db.ts'
 import { thinkingDelta, thinkingEnded, thinkingStarted, type Thinking, type ThinkingEffect } from './thinking-status.ts'
+import { failureMessage, newFailure, readResumeMark, resumeKey, settledMessage, type Failure } from './run-resume.ts'
 import {
   asSubtext,
   button,
@@ -147,6 +148,8 @@ export type ThreadView = {
   commandPending: { text: string; username: string; messageId: string | null; echo: string | null } | null
   // Fork: the root reasoning block with a live status line (thinking-status.ts).
   thinking: Thinking | null
+  // Fork: the last root run failed and its Resume button is live (run-resume.ts).
+  failure: Failure | null
   // Questions and permission requests waiting for the user (root and children).
   forms: Readonly<Record<string, PendingForm>>
   permissions: Readonly<Record<string, PendingPermission>>
@@ -281,6 +284,7 @@ export function emptyView({
     inbox: [],
     commandPending: null,
     thinking: null,
+    failure: null,
     forms: {},
     permissions: {},
   }
@@ -447,6 +451,16 @@ function applyOpencode({ draft, event, prefs, emit }: Context & { event: V2Event
   const label = child?.agent ?? null
   if (event.type === 'session.inbox.enqueued' && event.data.item.type === 'synthetic') {
     const metadata = event.data.item.payload.metadata ?? {}
+    // Fork (run-resume.ts): a Resume press, seen the same way on both chats.
+    const mark = !child ? readResumeMark(metadata) : null
+    if (mark) {
+      if (draft.failure?.attempt === mark.attempt) {
+        const on = mark.model ? ` on ${prefs.models[mark.model]?.name ?? mark.model}` : ''
+        emit({ type: 'edit', key: resumeKey(mark.attempt), messages: [settledMessage(draft.failure, `Resumed${on} by ${mark.by}`)] })
+        draft.failure = null
+      }
+      return
+    }
     return finishShell({ draft, prefs, emit, metadata, label, render: !child?.background })
   }
   switch (event.type) {
@@ -481,6 +495,10 @@ function applyRoot(context: Context & { event: V2Event }) {
       return
     case 'session.execution.started':
       draft.turn ??= newTurn(event.created)
+      if (draft.failure) {
+        emit({ type: 'edit', key: resumeKey(draft.failure.attempt), messages: [settledMessage(draft.failure, 'A newer run started')] })
+        draft.failure = null
+      }
       return
     // A new session's banner already shows its first model and agent.
     case 'session.model.selected': {
@@ -595,14 +613,19 @@ function applyRoot(context: Context & { event: V2Event }) {
       emit({ type: 'viewed', sessionId: draft.sessionId, idle: event.created })
       return
     }
-    case 'session.execution.failed':
+    case 'session.execution.failed': {
       closeThinking(context)
       endCompaction(context)
+      const model = draft.turn?.model ?? null
       draft.turn = null
       draft.lastKind = null
-      emit({ type: 'send', text: formatError(event.data.error.message), notify: true })
+      // Fork (run-resume.ts): the error line carries a Resume button fitted to its cause.
+      const failure = newFailure({ error: event.data.error, at: event.created, model })
+      draft.failure = failure
+      emit({ type: 'show', key: resumeKey(failure.attempt), messages: [failureMessage({ failure, models: prefs.models })], replyTo: null, notify: true })
       emit({ type: 'viewed', sessionId: draft.sessionId, idle: event.created })
       return
+    }
     case 'session.execution.interrupted':
       closeThinking(context)
       endCompaction(context)
