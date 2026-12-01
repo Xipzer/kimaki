@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { causeOf } from './run-resume.ts'
+import { causeOf, resumeModels } from './run-resume.ts'
 import { emptyView, reduce, type ThreadView } from './thread-reducer.ts'
 import { DEFAULT_PREFS } from './test/replay.ts'
 
@@ -43,4 +43,9 @@ test('the resume note, seen on either chat, marks the line resumed by its presse
   const note = reduce({ view, prefs: DEFAULT_PREFS, event: { id: 'n', created: 2_500, durable, type: 'session.inbox.enqueued', data: { sessionID, inboxID: 'msg_n', item: { id: 'msg_n', sessionID, time: { created: 2_500 }, type: 'synthetic', delivery: 'steer', payload: { text: 'Continue', metadata: { kimakiResume: { attempt: '1jk', by: 'Xipz' } } } } } } as never })
   expect(shown(note.effects)).toEqual([{ type: 'edit', key: 'run-resume:1jk', content: '-# ✗ ECONNRESET\n-# Resumed by Xipz', ids: [] }])
   expect(shown(start(note.view, 3_000).effects)).toEqual([])
+})
+
+test('a blocked run offers the thread\'s recent models, then the preferred ones, then the rest, never the blocked one', () => {
+  const models = { 'a/one': { name: 'One' }, 'a/two': { name: 'Two' }, 'b/three': { name: 'Three' }, 'b/four': { name: 'Four' } }
+  expect(resumeModels({ models, first: ['b/four', 'a/one', 'gone/model', 'b/three'], blocked: 'a/one' }).map(([ref]) => ref)).toEqual(['b/four', 'b/three', 'a/two'])
 })

@@ -37,11 +37,18 @@ export function causeOf(error: StructuredError): { cause: Cause; resumable: bool
 export const resumeKey = (attempt: string) => `${RUN_RESUME_PREFIX}${attempt}`
 
 // The failure line as first shown: the error and what pressing does.
-export function failureMessage({ failure, models }: { failure: Failure; models: Readonly<Record<string, { name: string }>> }): UiMessage {
+// Choices for a blocked run: `first` (the thread's recent models, then the preferred ones), then
+// the rest in OpenCode's order; never the blocked model; at most 25 (a Discord select).
+export function resumeModels({ models, first, blocked }: { models: Readonly<Record<string, { name: string }>>; first: readonly string[]; blocked: string | null }): Array<[string, { name: string }]> {
+  const order = [...new Set([...first.filter((ref) => ref in models), ...Object.keys(models)])]
+  return order.filter((ref) => ref !== blocked).slice(0, 25).map((ref) => [ref, models[ref]!])
+}
+
+export function failureMessage({ failure, models, first = [] }: { failure: Failure; models: Readonly<Record<string, { name: string }>>; first?: readonly string[] }): UiMessage {
   const id = (cause: Cause, extra = '') => `${RUN_RESUME_PREFIX}${failure.attempt}:${cause}${extra}`
   const { cause } = failure
   if (cause === 'blocked') {
-    const others = Object.entries(models).filter(([ref]) => ref !== failure.model).slice(0, 25)
+    const others = resumeModels({ models, first, blocked: failure.model })
     const content = `${failure.text}\n${asSubtext('The provider blocked this reply, so the same model would be blocked again. Pick another model to resume on.')}`
     if (others.length === 0) return textOnly(content)
     return { content, components: [selectRow({ customId: id('blocked'), placeholder: 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] }
