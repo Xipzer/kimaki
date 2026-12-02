@@ -233,6 +233,8 @@ export function baseInstructions({
       Prefer Discord user IDs for mentions. Discord bots cannot ping by @name; use \`<@userId>\` in message text or pass the ID to \`--user\`.
       The current user's ID is available in the per-turn \`<discord-user ... user-id="..." />\` metadata.
 
+      Mention a person only when they must act or decide: approve, answer a question, fix something only they can fix, or choose between options. Status reports, progress, heartbeats, "still running", "nothing new" and finished work that needs nothing from them never mention anyone, in sessions and routines alike. This overrides any other advice in this prompt to mention the user after completing work.
+
       To search for Discord users in a guild as a best-effort fallback, run:
 
       kimaki user list --guild ${guildId} --query "username"
