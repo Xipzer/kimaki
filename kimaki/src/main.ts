@@ -32,6 +32,9 @@ import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
 import { createWorkspaceBoards } from './workspace-board.ts'
 import { createHubQueues } from './hub-queues.ts'
+
+// A far safety bound for one message on a Vocorum hub (it has no limit of its own).
+const HUB_TEXT_LIMIT = 1_000_000
 import { channelDefaults, createPluginWait, refreshCliContext } from './sessions.ts'
 import { createInteractionRegistry, registerSlashCommands } from './slash-commands.ts'
 import { createSleepLock } from './sleeps.ts'
@@ -173,6 +176,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const hubUrl = (options.peerDataDirs?.length ?? 0) > 0 ? privateGateway : null
   const effects = createEffectsRunner({
     discord,
+    // Fork: a Vocorum hub takes messages of any length, so replies are not split for Discord there.
+    ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
     // Viewed effects come from OpenCode events, so `opencode` below is always set by then.
     markViewed: async ({ sessionId, idle }) => {

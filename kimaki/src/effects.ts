@@ -106,8 +106,8 @@ type ThreadWorker = {
   prompts: Map<string, readonly string[]>
 }
 
-function markdownMessages({ text, blankLineBefore }: { text: string; blankLineBefore: boolean }): DiscordPayload[] {
-  const segments = renderMarkdown(text, { limit: DISCORD_TEXT_LIMIT - 1 })
+function markdownMessages({ text, blankLineBefore }: { text: string; blankLineBefore: boolean }, textLimit: number): DiscordPayload[] {
+  const segments = renderMarkdown(text, { limit: textLimit - 1 })
   const [first, ...rest] = segments
   if (!blankLineBefore || first?.kind !== 'text') return segmentPayloads(segments)
   return segmentPayloads([{ kind: 'text', markdown: `\n${first.markdown}` }, ...rest])
@@ -198,7 +198,9 @@ export type MarkViewed = (input: { sessionId: string; idle: number }) => Promise
 // Fork (mirror.ts): shows a prompt typed on the other chat as the person's own message; true when it did.
 export type MirrorPrompt = (threadId: string, prompt: MirroredPrompt) => Promise<boolean>
 
-export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt }: { discord: Client; markViewed: MarkViewed; footerDefaults: FooterDefaults; footerModelLimit: FooterModelLimit; mirrorPrompt?: MirrorPrompt }) {
+// `textLimit`: the longest message the transport takes. Discord: 2000. A Vocorum hub takes any length
+// (Fork), so a hub bot posts each reply whole.
+export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt, textLimit = DISCORD_TEXT_LIMIT }: { discord: Client; markViewed: MarkViewed; footerDefaults: FooterDefaults; footerModelLimit: FooterModelLimit; mirrorPrompt?: MirrorPrompt; textLimit?: number }) {
   const workers = new Map<string, ThreadWorker>()
   // Fork (mirror.ts): echo messages posted here for prompts typed on the other chat, by its message id.
   const echoes = new Map<string, { threadId: string; ids: string[]; label: string }>()
@@ -391,7 +393,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       await refreshTyping(threadId)
       return
     }
-    for (const [index, payload] of markdownMessages(effect).entries()) {
+    for (const [index, payload] of markdownMessages(effect, textLimit).entries()) {
       const replyTo = index === 0 ? effect.replyTo : null
       await post({ threadId, options: { ...payload, ...(replyTo && { reply: { messageReference: replyTo, failIfNotExists: false } }) }, notify: false })
     }
@@ -444,9 +446,9 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       const echo = effect.type === 'send' && effect.echo === true
       const mentions = !echo
       // A line over the limit (a long prompt echo) is split like model markdown.
-      if (text.length > DISCORD_TEXT_LIMIT) {
+      if (text.length > textLimit) {
         await flush()
-        for (const payload of echo ? echoPayloads(text) : markdownPayloads(text)) {
+        for (const payload of echo ? echoPayloads(text) : markdownPayloads(text, textLimit)) {
           if (!live()) return drop(batch.slice(index + 1))
           await post({ threadId, options: payload, notify, mentions })
         }
@@ -455,7 +457,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       }
       const media = DISCORD_MEDIA_URL.test(text)
       const joined: string | null = lines === null ? null : `${lines.text}\n${text}`
-      if (lines !== null && joined !== null && lines.mentions === mentions && lines.media === media && joined.length <= DISCORD_TEXT_LIMIT) {
+      if (lines !== null && joined !== null && lines.mentions === mentions && lines.media === media && joined.length <= textLimit) {
         lines = { text: joined, notify: lines.notify || notify, mentions, media }
         continue
       }
