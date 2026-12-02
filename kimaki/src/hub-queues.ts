@@ -167,8 +167,11 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   }
 
   async function hello() {
-    const response = await call('POST', '/hub/hello', { features: ['delivery'] })
+    // Fork (hub-live.ts): the same hello offers the live run feed.
+    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live'] })
     on = !!response?.ok
+    const answer = on ? await response!.clone().json().catch(() => null) as { features?: unknown } | null : null
+    bot!.features.live.setOn(on && Array.isArray(answer?.features) && answer.features.includes('live'))
     if (!on) {
       if (response && response.status !== 404) logger.warn(`hub hello: ${response.status}`)
       return

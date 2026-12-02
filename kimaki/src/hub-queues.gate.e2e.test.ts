@@ -12,7 +12,8 @@ import { seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTest
 
 const source = process.env['VOCORUM_BOARD_TEST_SOURCE']
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), reply('fig-marker', 'fig ok'), reply('long-marker', Array.from({ length: 120 }, (_, i) => `Paragraph ${i} of a long answer that Discord would split.`).join('\n\n'))]
+const thinking: DeterministicMatcher = { id: 'live-thinking', priority: 500, when: { latestUserTextIncludes: 'ponder-marker' }, then: { parts: [{ type: 'reasoning-start', id: 'r1' }, { type: 'reasoning-delta', id: 'r1', delta: '**Weighing the pears**\n\n' }, { type: 'reasoning-delta', id: 'r1', delta: 'Counting the crates first.' }, { type: 'reasoning-end', id: 'r1' }, { type: 'text-start', id: 't1' }, { type: 'text-delta', id: 't1', delta: 'pondered ok' }, { type: 'text-end', id: 't1' }], partDelaysMs: [0, 0, 1_500, 3_000, 0, 0, 0] } }
+const matchers = [thinking, slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), reply('fig-marker', 'fig ok'), reply('long-marker', Array.from({ length: 120 }, (_, i) => `Paragraph ${i} of a long answer that Discord would split.`).join('\n\n'))]
 const machine = 'queue-fixture'
 
 let temp: any, owner: any, server: OpencodeTestServer, bot: BotHandle | undefined
@@ -31,7 +32,7 @@ beforeAll(async () => {
   await seedProjectChannel({ dataDir, channelId: '300000000000000002', guildId: String(config.guildId), directory: server.projectDirectory })
   await warmUp({ server })
   bot = await startTestBot({ dataDir, server, twin: { discord: { restUrl: `${hub.localUrl}/api`, botUserId: String(config.botUserId), botToken: `${cred.clientId}:${cred.secret}` } } })
-}, 90_000)
+}, 180_000)
 
 afterAll(async () => {
   await bot?.stop()
@@ -86,4 +87,25 @@ test.skipIf(!source)('a long reply reaches the hub as one message, not 2000-char
   expect(pieces).toBe(1)
   expect(long.content.length).toBeGreaterThan(4000)
   expect(long.content).toContain('Paragraph 0 of')
+})
+
+test.skipIf(!source)('the reasoning streams to the hub live while the model thinks, and clears when the run ends', async () => {
+  const { hub } = temp
+  await owner.json('/client/channels/300000000000000002/messages', { method: 'POST', json: { content: 'Please ponder-marker' } })
+  let thread: string | null = null, seen: any = null
+  for (const end = Date.now() + 30_000; !seen && Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+    const m = await hub.twin.prisma.message.findFirst({ where: { content: 'Please ponder-marker' } })
+    const t = m && (await hub.twin.prisma.channel.findFirst({ where: { id: m.channelId } }))
+    thread = t?.type === 11 ? t.id : (await hub.twin.prisma.channel.findFirst({ where: { parentId: '300000000000000002', type: 11 }, orderBy: { id: 'desc' } }))?.id ?? null
+    if (!thread) continue
+    const live = await owner.json(`/client/threads/${thread}/live`).catch(() => null)
+    if (live?.reasoning?.text?.includes('Counting the crates')) seen = live
+  }
+  expect(seen?.reasoning?.text).toBe('**Weighing the pears**\n\nCounting the crates first.')
+  let ended = false
+  for (const end = Date.now() + 30_000; !ended && Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
+    const live = await owner.json(`/client/threads/${thread}/live`).catch(() => null)
+    ended = !live?.run
+  }
+  expect(ended).toBe(true)
 })
