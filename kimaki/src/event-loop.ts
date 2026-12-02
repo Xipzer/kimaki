@@ -14,7 +14,9 @@
 //   cold thread      a bound thread without a view yet (bound in an earlier
 //                    bot run): read its project channel and directory once.
 
-import { ChannelType, DiscordAPIError, RESTJSONErrorCodes, type Client } from 'discord.js'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { ChannelType, DiscordAPIError, Events, RESTJSONErrorCodes, type Client } from 'discord.js'
 
 import type { Analytics } from './analytics.ts'
 import { verbosityFromV1, type KimakiDb } from './db.ts'
@@ -43,6 +45,7 @@ const logger = createLogger('EVENTS')
 
 const LOAD_RETRIES = 5
 const LOAD_RETRY_MS = 2_000
+const DISCORD_READY_WAIT_MS = 30_000
 const MAX_HELD_EVENTS = 1_000
 // Events that can change model context windows (opencode client data.ts does the same).
 const CATALOG_EVENTS: ReadonlySet<string> = new Set(['model.updated', 'provider.updated', 'integration.updated', 'credential.updated', 'credential.switched'])
@@ -214,6 +217,12 @@ export function createEventLoop({
     const sessionId = store.getState().roots[threadId]
     const loaded = await (async () => {
       if (!sessionId) return null
+      // Fork: before the gateway is ready no guild is cached, and discord.js then answers a fetch
+      // of a guild thread with null. That is not a missing channel: wait, or retry later.
+      if (!discord.isReady()) {
+        const ready = await Promise.race([once(discord, Events.ClientReady).then(() => true), sleep(DISCORD_READY_WAIT_MS, false, { ref: false })])
+        if (!ready) return new DiscordError({ operation: `fetch thread ${threadId} before Discord is ready` })
+      }
       const thread = await discord.channels.fetch(threadId).catch((e) => e instanceof DiscordAPIError && e.code === RESTJSONErrorCodes.UnknownChannel ? null : new DiscordError({ operation: `fetch thread ${threadId}`, cause: e }))
       if (thread instanceof Error) return thread
       // A coordinator channel is its own conversation.
