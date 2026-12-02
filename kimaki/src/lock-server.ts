@@ -151,7 +151,8 @@ export async function startLockServer({ port, dataDir, supervised = false, evict
     let size = 0
     for await (const chunk of req) {
       size += chunk.length
-      if (size > 1_048_576) return json(413, { error: 'Request is larger than 1 MiB' })
+      // Fork: a Workspace Board may be 1 MiB of Markdown, more once quoted as JSON.
+      if (size > 8 * 1_048_576) return json(413, { error: 'Request is larger than 8 MiB' })
       chunks.push(Buffer.from(chunk))
     }
     const parsed = errore.try(() => ({ input: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }),
