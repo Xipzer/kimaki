@@ -24,10 +24,11 @@ import * as errore from 'errore'
 import http from 'node:http'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
-import { Effect } from 'effect'
-import { Credential, Integration } from '@opencode/plugin'
+import { Cause, Effect } from 'effect'
+import { Credential, Integration, Rpc } from '@opencode/plugin'
 import { Plugin } from '@opencode/plugin/effect'
 import { createFileCache, missingFileIds, type FileCache, type MessagesPayload } from './files.ts'
+import { RefreshFailure, createRefresher, fileLog, readLoginStates, refreshDir, writeLoginStates, type LoginState, type Tokens } from './refresh.ts'
 
 const CLIENT_ID = Buffer.from('OWQxYzI1MGEtZTYxYi00NGQ5LTg4ZWQtNTk0NGQxOTYyZjVl', 'base64').toString('utf8')
 const AUTHORIZE_URL = 'https://claude.ai/oauth/authorize'
@@ -160,8 +161,60 @@ const authorizeHeadless = () =>
     }
   })
 
+// Fork (refresh.ts): the refresh call, with its answer kept safe on disk before OpenCode sees it.
+export const requestRefreshAt = (url: string) => async (refreshToken: string, signal: AbortSignal): Promise<Tokens | RefreshFailure> => {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': CLAUDE_CODE_USER_AGENT },
+    body: JSON.stringify({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: refreshToken }),
+    signal,
+  }).catch((cause: unknown) => new RefreshFailure('token request failed', false, { cause }))
+  if (response instanceof RefreshFailure) return response
+  const text = await response.text().catch(() => null)
+  // The answer was cut off after the provider may have replaced the token: not a verdict on the login.
+  if (text === null) return new RefreshFailure('token request failed', false)
+  if (!response.ok) return new RefreshFailure(`token endpoint returned ${response.status}: ${text}`, response.status >= 400 && response.status < 500 && /invalid_grant|invalid_client|unauthorized_client/.test(text))
+  const json = errore.try(() => JSON.parse(text) as { access_token?: string; refresh_token?: string; expires_in?: number })
+  if (json instanceof Error) return new RefreshFailure('token response is not JSON', false, { cause: json })
+  if (!json.access_token || !json.expires_in) return new RefreshFailure('token response has no tokens', false)
+  // An answer without a new refresh token means the old one stays in use (RFC 6749, section 6).
+  return { access: json.access_token, refresh: json.refresh_token || refreshToken, expires: Date.now() + json.expires_in * 1000 }
+}
+
+// Tests point the refresh at a stand-in on this machine. Only a loopback address is ever accepted,
+// so the setting cannot send a token anywhere else.
+function refreshUrl(): string {
+  const override = process.env['KIMAKI_ANTHROPIC_TOKEN_URL']
+  const url = override ? errore.try(() => new URL(override)) : null
+  return url && !(url instanceof Error) && url.protocol === 'http:' && url.hostname === '127.0.0.1' ? url.toString() : TOKEN_URL
+}
+const envMs = (name: string, fallback: number) => (/^\d+$/.test(process.env[name] ?? '') ? Number(process.env[name]) : fallback)
+
+const refresher = createRefresher({ dir: refreshDir(), request: requestRefreshAt(refreshUrl()), log: fileLog() })
+
 const refresh = (credential: Credential.OAuth) =>
-  tokenEffect({ body: { grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: credential.refresh }, methodID: credential.methodID })
+  Effect.promise(() => refresher.refresh(credential.refresh)).pipe(
+    Effect.flatMap((result) =>
+      result instanceof RefreshFailure
+        ? Effect.fail(new AnthropicOAuthError({ reason: result.message, cause: result.cause }))
+        : Effect.succeed(Credential.OAuth.make({ type: 'oauth', methodID: credential.methodID, access: result.access, refresh: result.refresh, expires: result.expires })),
+    ),
+  )
+
+// Fork: every saved login is looked at this often, also the ones no session uses. OpenCode renews a
+// token in its last five minutes, so a round inside that span keeps every login renewed before it
+// lapses, and a refresh token never sits unused longer than its access token lives. A round costs a
+// few local reads; the provider is only asked for a token that is due.
+const KEEPALIVE_FIRST_MS = envMs('KIMAKI_KEEPALIVE_FIRST_MS', 20_000)
+const KEEPALIVE_EVERY_MS = envMs('KIMAKI_KEEPALIVE_EVERY_MS', 4 * 60_000)
+const KEEPALIVE_KEY = 'keepalive/last'
+// The bot's calls come from two bots a machine: one round serves both.
+const KEEPALIVE_RPC_GAP_MS = Math.min(60_000, KEEPALIVE_EVERY_MS / 2)
+
+// `client.rpc.call({ rpcID: 'kimaki-logins', method: 'keepalive' })` runs a round now and answers
+// what it found: { logins: [{ integration, label, state: ok | dead | unreachable, error? }], ran }.
+const OBJECT = { type: 'object' } as const
+export const LoginsRpc = Rpc.define({ id: 'kimaki-logins', methods: { keepalive: { input: OBJECT, output: OBJECT } }, events: {} })
 
 // Anthropic bills subscription requests that carry OpenCode's exact environment
 // block as third-party usage ("Third-party apps now draw from your extra usage").
@@ -245,6 +298,50 @@ export default Plugin.define({
           refresh,
         })
       })
+      yield* Effect.forkScoped(Effect.sync(() => refresher.prune()))
+      // Fork: keep every saved OAuth login of every integration renewed. A round resolves each one,
+      // which renews a token that is due and nothing else. Two things start rounds: this plugin's
+      // own timer, and the Kimaki bot through the RPC below (OpenCode only loads a plugin for a
+      // folder that is in use, so on an idle machine the bot's call is what keeps this running).
+      // The plugin runs once per folder and they share storage: the stored time of the last round
+      // keeps them from all doing it.
+      const round = (minGapMs: number) =>
+        Effect.gen(function* () {
+          const last = yield* ctx.storage.get(KEEPALIVE_KEY)
+          if (typeof last === 'number' && Date.now() - last < minGapMs) return { logins: readLoginStates(), ran: false }
+          yield* ctx.storage.set(KEEPALIVE_KEY, Date.now())
+          const integrations = yield* ctx.integration.list()
+          const logins: LoginState[] = []
+          for (const integration of integrations.data) {
+            for (const connection of integration.connections) {
+              if (connection.type !== 'credential' || connection.method !== 'oauth') continue
+              const error = yield* ctx.integration.connection.resolve(connection).pipe(
+                Effect.as(undefined),
+                Effect.catchCause((cause) => Effect.succeed(String(Cause.squash(cause)))),
+              )
+              const dead = error !== undefined && /invalid_grant|invalid_client|unauthorized_client/.test(error)
+              // OpenCode shows a login that needs a new sign-in; cleared when it works again.
+              if (dead) yield* ctx.integration.connection.status({ integrationID: integration.id, connection, status: { status: 'needs_auth', message: 'This login can no longer renew its token. Sign in again.' } }).pipe(Effect.ignore)
+              else if (error === undefined && connection.status?.status === 'needs_auth') yield* ctx.integration.connection.status({ integrationID: integration.id, connection, status: undefined }).pipe(Effect.ignore)
+              logins.push({ integration: integration.id, label: connection.label, state: error === undefined ? 'ok' : dead ? 'dead' : 'unreachable', ...(error !== undefined && { error: error.slice(0, 300) }) })
+            }
+          }
+          yield* Effect.sync(() => writeLoginStates(logins))
+          return { logins, ran: true }
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              fileLog()(`keepalive round failed: ${String(Cause.squash(cause)).slice(0, 300)}`)
+              return { logins: readLoginStates(), ran: false }
+            }),
+          ),
+        )
+      yield* ctx.rpc.register(LoginsRpc, { keepalive: () => round(KEEPALIVE_RPC_GAP_MS) }).pipe(Effect.ignore)
+      yield* Effect.forkScoped(
+        Effect.sleep(KEEPALIVE_FIRST_MS + Math.floor(Math.random() * KEEPALIVE_FIRST_MS)).pipe(
+          Effect.andThen(Effect.forever(round(KEEPALIVE_EVERY_MS * 0.9).pipe(Effect.andThen(Effect.sleep(KEEPALIVE_EVERY_MS))))),
+        ),
+      )
       yield* ctx.session.hook(
         'http.request',
         (event) =>
