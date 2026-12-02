@@ -18,6 +18,7 @@ import { ConfigError, DbError, DiscordError, OpenCodeError, OpenCodeUnavailableE
 import type { EventLoop } from './event-loop.ts'
 import type { Ingress } from './ingress.ts'
 import type { HubQueues } from './hub-queues.ts'
+import type { HubLive } from './hub-live.ts'
 import type { WorkspaceBoards } from './workspace-board.ts'
 import type { OpenCodeClient, OpencodeConnection } from './opencode-server.ts'
 import type { Route } from './routes.ts'
@@ -52,6 +53,7 @@ export type BotFeatures = {
   ingress: Ingress
   boards: WorkspaceBoards
   queues: HubQueues
+  live: HubLive
 }
 
 export type Bot = {
