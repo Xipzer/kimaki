@@ -120,13 +120,16 @@ function markdownMessages({ text, blankLineBefore }: { text: string; blankLineBe
 const MAX_FILES_PER_MESSAGE = 10
 const MAX_UPLOAD_REQUEST_BYTES = 24 * 1024 * 1024
 
-function uploadBatches(files: readonly UploadFile[]): UploadFile[][] {
+// Fork: a Vocorum hub keeps any number of files per message; its only bound is 64 MiB a request.
+export const HUB_UPLOAD_LIMITS = { files: Number.POSITIVE_INFINITY, bytes: 60 * 1024 * 1024 }
+
+export function uploadBatches(files: readonly UploadFile[], limits = { files: MAX_FILES_PER_MESSAGE, bytes: MAX_UPLOAD_REQUEST_BYTES }): UploadFile[][] {
   const batches: Array<{ files: UploadFile[]; bytes: number }> = []
   for (const file of files) {
     const last = batches.at(-1)
     // audio goes alone in a plain message, see isAudio
     const joinable = last && !isAudio(file.name) && !isAudio(last.files[0]!.name)
-    if (joinable && last.files.length < MAX_FILES_PER_MESSAGE && last.bytes + file.size <= MAX_UPLOAD_REQUEST_BYTES) {
+    if (joinable && last.files.length < limits.files && last.bytes + file.size <= limits.bytes) {
       last.files.push(file)
       last.bytes += file.size
     } else {
@@ -287,7 +290,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
   async function postFiles(threadId: string, files: readonly UploadFile[]): Promise<Error | string[]> {
     let first = 1
     const urls: string[] = []
-    for (const batch of uploadBatches(files)) {
+    for (const batch of uploadBatches(files, textLimit > DISCORD_TEXT_LIMIT ? HUB_UPLOAD_LIMITS : undefined)) {
       if (lifecycle.closed) return new DiscordError({ operation: 'upload (bot stopped)' })
       const channel = await sendableChannel(threadId)
       if (!channel) return new DiscordError({ operation: `upload to thread ${threadId}` })
