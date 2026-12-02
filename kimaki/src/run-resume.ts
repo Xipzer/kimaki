@@ -11,6 +11,12 @@
 //   synthetic enqueued (both chats) ─▶ line edited: buttons gone, "Resumed by <name>"
 //   any other run starts first      ─▶ line edited: "A newer run started"
 //
+// The same controls sit on a retry that waits a long time (a rate limit can wait for days):
+//   session.retry.scheduled, wait >= retryNowAfterMs ─▶ "retrying in 58h 39m, at <time>" + controls
+//     run-resume:<attempt>:wait  button "Retry now", and a select of other models
+//     run-resume:<attempt>:login "How to log in", when the login is the cause
+//   press ─▶ interrupt the waiting run ─▶ [switch model] ─▶ the same hidden note
+//
 // OpenCode 2.2.7 cannot start a run without input, so the model gets one hidden synthetic note.
 // Nothing resumes on its own: only a press.
 
@@ -20,6 +26,8 @@ import { asSubtext, button, buttonRow, formatError, selectRow, textOnly, type Mo
 
 export const RUN_RESUME_PREFIX = 'run-resume:'
 export type Cause = 'network' | 'blocked' | 'login' | 'request'
+// A run waiting to retry: `until` is when OpenCode retries by itself.
+export type Waiting = Failure & { until: number }
 export type Failure = { attempt: string; cause: Cause; text: string; message: string; model: string | null }
 type StructuredError = { type: string; message: string; status?: number }
 
@@ -58,6 +66,39 @@ export function failureMessage({ failure, models, first = [] }: { failure: Failu
   }
   if (cause === 'request' && !/prefill/i.test(failure.message)) return textOnly(failure.text)
   return { content: failure.text, components: [buttonRow([button({ customId: id(cause), label: 'Resume', style: ButtonStyle.Primary })])] }
+}
+
+// "45s", "12m", "58h 39m": a wait a person can read.
+export function formatWait(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1_000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes}m`
+  return minutes % 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes / 60}h`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+function utcTime(at: number): string {
+  const d = new Date(at)
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`
+}
+
+export function newWaiting({ error, at, until, attempt, model }: { error: StructuredError; at: number; until: number; attempt: number; model: ModelRef | null }): Waiting {
+  const message = error.message.replace(/\s+/g, ' ').slice(0, 200)
+  return {
+    attempt: at.toString(36), cause: causeOf(error).cause, until, message: error.message, model: model ? `${model.providerID}/${model.id}` : null,
+    text: asSubtext(`retrying in ${formatWait(until - at)}, at ${utcTime(until)} (attempt ${attempt}): ${message}`),
+  }
+}
+
+// The waiting line: retry at once, carry on with another model, or log in first.
+export function waitingMessage({ waiting, models, first = [] }: { waiting: Waiting; models: Readonly<Record<string, { name: string }>>; first?: readonly string[] }): UiMessage {
+  const id = (cause: string) => `${RUN_RESUME_PREFIX}${waiting.attempt}:${cause}`
+  const login = waiting.cause === 'login'
+  const buttons = buttonRow([...(login ? [button({ customId: id('login'), label: 'How to log in' })] : []), button({ customId: id('wait'), label: 'Retry now', style: ButtonStyle.Primary })])
+  const others = resumeModels({ models, first, blocked: waiting.model })
+  const content = `${waiting.text}\n${asSubtext(login ? 'The login is not valid. Log in again, then retry now.' : 'It retries by itself at that time. Retry now, or carry on with another model.')}`
+  return { content, components: [buttons, ...(others.length ? [selectRow({ customId: id('wait'), placeholder: 'Switch model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : [])] }
 }
 
 export function newFailure({ error, at, model }: { error: StructuredError; at: number; model: ModelRef | null }): Failure {
