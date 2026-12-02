@@ -184,6 +184,15 @@ test('CLI help documents the supported P7 commands', async () => {
       session abort [id]                Stop the running turn and clear its queue
         --data-dir <path>               Data directory (default: ~/.kimaki)
 
+      session role [text]               Set the one-line role shown under the thread name on a Vocorum hub
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --clear                         Remove the role line
+
+      hub titles                        Give a Vocorum hub the first titles of threads renamed before it kept titles (dry run unless --send)
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        --send                          Send them (the hub adds a title only when it is older than every title it has)
+
       session archive [id]              Archive a session thread
         --data-dir <path>               Data directory (default: ~/.kimaki)
 
