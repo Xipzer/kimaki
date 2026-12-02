@@ -19,6 +19,7 @@ import { credential, loginCli } from './commands/login-commands.ts'
 import { setChannelAgent, setChannelModel, setGlobalModel, setVerbosity } from './commands/preference-commands.ts'
 import { channelWorktrees, manageWorktree, newWorktree, setAutoWorktrees } from './commands/worktree-commands.ts'
 import { ConfigError, DbError, DiscordError, FilesystemError, OpenCodeUnavailableError } from './errors.ts'
+import { firstTitles, putThreadMeta, sendFirstTitles } from './hub-threads.ts'
 import { RESTART_EXIT_CODE } from './lock-server.ts'
 import { abort, cancelQueuedPrompt, clearQueue, send, shell, upload } from './prompt.ts'
 import { createTask, deleteTask, editTask, runTaskNow } from './scheduler.ts'
@@ -653,6 +654,29 @@ export const lockRoutes = {
       const updated = await thread.setName(title.slice(0, 100)).catch((cause) => new DiscordError({ operation: 'rename thread', cause }))
       if (updated instanceof Error) return updated
       return { title }
+    },
+  }),
+  // Fork (hub-threads.ts): the one line under the thread's name on a Vocorum hub.
+  'session.role': route({
+    input: sessionInput({ text: text('text').optional(), clear: z.boolean().optional() }),
+    run: async (bot, input) => {
+      const target = localSession(bot, input)
+      if (target instanceof Error) return target
+      if (!input.clear && !input.text?.trim()) return new ConfigError({ reason: 'Give a role line, or --clear' })
+      const result = await putThreadMeta(bot, target.threadId, { role_line: input.clear ? null : input.text!.trim() })
+      if (result instanceof Error) return result
+      return { threadId: target.threadId, roleLine: (result as { role_line?: string | null } | null)?.role_line ?? null }
+    },
+  }),
+  // Fork (hub-threads.ts): once, the first titles of threads renamed before the hub kept titles.
+  'hub.titles': route({
+    input: z.object({ send: z.boolean().optional() }).strict(),
+    run: async (bot, input) => {
+      const found = await firstTitles(bot)
+      if (found instanceof Error) return found
+      const sent = input.send ? await sendFirstTitles(bot, found.titles) : null
+      if (sent instanceof Error) return sent
+      return { threads: found.titles.length, skipped: found.skipped, ...(sent ? { added: sent.added } : { dryRun: true, sample: found.titles.slice(0, 10) }) }
     },
   }),
   'session.archive': route({

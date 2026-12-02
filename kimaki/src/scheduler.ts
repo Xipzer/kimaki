@@ -29,6 +29,7 @@ import * as errore from 'errore'
 import * as orm from 'drizzle-orm'
 
 import { oc, projectOf, threadOfSession, type Bot } from './bot.ts'
+import { markRoutineThread } from './hub-threads.ts'
 import type { KimakiDb } from './db.ts'
 import { ConfigError, DbError, DiscordError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
@@ -324,6 +325,8 @@ async function execute(bot: Bot, row: TaskRow): Promise<Error | RunOutcome> {
   }
   const sent = await send(bot, input, { localOnly: true, task })
   if (sent instanceof Error) return sent
+  // Fork (hub-threads.ts): a thread this routine made shows as a routine on a Vocorum hub.
+  if (!job.send.threadId && sent.threadId) await markRoutineThread(bot, sent.threadId)
   return { kind: 'ran', threadId: sent.threadId, sessionId: sent.sessionId }
 }
 
