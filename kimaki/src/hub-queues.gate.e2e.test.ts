@@ -109,3 +109,34 @@ test.skipIf(!source)('the reasoning streams to the hub live while the model thin
   }
   expect(ended).toBe(true)
 })
+
+test.skipIf(!source)('thread names: first titles from before the hub kept them, the role line and a routine mark', async () => {
+  const { hub } = temp
+  const { firstTitles, sendFirstTitles, putThreadMeta, markRoutineThread } = await import('./hub-threads.ts')
+  await owner.json('/client/channels/300000000000000002/messages', { method: 'POST', json: { content: 'Count the   crates fig-marker' } })
+  const thread = (await waitFor({ label: 'fig thread', timeout: 20_000, check: async () => (await hub.twin.prisma.channel.findFirst({ where: { parentId: '300000000000000002', type: 11, name: 'Count the crates fig-marker' } })) })).id as string
+  await waitFor({ label: 'fig reply', timeout: 30_000, check: async () => (await hub.twin.prisma.message.findFirst({ where: { channelId: thread, content: { contains: 'fig ok' } } })) })
+  const state = async () => ((await owner.json('/client/state')) as { threads: any[] }).threads.find((t) => t.id === thread)
+  // As if the thread was named and renamed before the hub kept titles.
+  await owner.json(`/client/channels/${thread}`, { method: 'PATCH', json: { name: 'Crates Counter' } })
+  await hub.store.db.execute({ sql: 'DELETE FROM thread_titles WHERE thread = ?', args: [thread] })
+  await hub.threadNames.start()
+  expect((await state()).original_title).toBeNull()
+
+  const found = await firstTitles(bot!)
+  if (found instanceof Error) throw found
+  expect(found.titles.find((t) => t.thread === thread)).toMatchObject({ name: 'Count the crates fig-marker' })
+  const sent = await sendFirstTitles(bot!, found.titles)
+  if (sent instanceof Error) throw sent
+  expect(sent.added).toBeGreaterThanOrEqual(1)
+  expect((await state()).original_title).toBe('Count the crates fig-marker')
+  // Once only: a second run adds nothing.
+  expect(await sendFirstTitles(bot!, found.titles)).toEqual({ added: 0 })
+
+  expect(await putThreadMeta(bot!, thread, { role_line: 'Counts   the crates' })).toMatchObject({ role_line: 'Counts the crates' })
+  expect((await state()).role_line).toBe('Counts the crates')
+  expect(await putThreadMeta(bot!, thread, { role_line: null })).toMatchObject({ role_line: null })
+
+  await markRoutineThread(bot!, thread)
+  await waitFor({ label: 'routine lifecycle', timeout: 15_000, check: async () => (await state()).lifecycle === 'routine' || null })
+}, 120_000)
