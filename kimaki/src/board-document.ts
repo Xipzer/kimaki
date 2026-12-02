@@ -4,13 +4,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { admit, blockText, parseBlock, splitBoard } from './board-blocks.ts'
+import { BOARD_BYTES, admit, blockText, parseBlock, splitBoard } from './board-blocks.ts'
 import { cleanBlock, mask, maskBlocks } from './board-mask.ts'
 import { ConfigError } from './errors.ts'
 
 export const BOARD_NAME = 'board.panel.md'
-// One cap for every producer and the hub (Vocorum BOARD_BYTES, from 363569cc); an older hub answers 413 above 16 KiB.
-export const BOARD_LIMIT = 64 * 1024
+// One cap for every producer and the hub: Vocorum's BOARD_BYTES (1 MiB since d411c35b). A hub
+// from before that refuses a larger Board with 413, and the agent is told.
+export const BOARD_LIMIT = BOARD_BYTES
 export const boardError = (reason: string) => new ConfigError({ reason })
 
 // A normal file share or prompt attachment must never register a panel as a side effect.
@@ -57,7 +58,7 @@ export function renderBoard(title: string, markdown: string, v: number, open = f
   if (!publicBoardText(title) || CONTROL.test(body)) return boardError('The title holds a secret, or the Board has invalid text. Use a public title.')
   const actions = versioned && splitBoard(body).some((s) => s.fence?.kind === 'actions' && /"id"\s*:/.test(s.fence.body))
   const text = `---\npanel: board\ntitle: ${JSON.stringify(title)}\nv: ${v}\n${open ? 'open: true\n' : ''}${actions ? 'actions: 2\n' : ''}---\n${body}\n`
-  if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 64 KiB including its UTF-8 header. Shorten it: attach a long diff, log or image to the thread and reference it from a summary block.')
+  if (Buffer.byteLength(text) > BOARD_LIMIT) return boardError('Board exceeds 1 MiB including its UTF-8 header. Shorten it: attach a long diff, log or image to the thread and reference it from a summary block.')
   return { text, body, notes, actions, digest: crypto.createHash('sha256').update(JSON.stringify([title, body])).digest('hex') }
 }
 
@@ -71,7 +72,7 @@ export function validBoardPath(file: string) {
 // device or an unbounded stream. Verify that the name still identifies the open file.
 export async function readBoardFile(project: string, file: string, expectedRoot?: string): Promise<ConfigError | { body: string; root: string }> {
   if (!validBoardPath(file)) return boardError('Choose a visible project-relative Markdown file, without links, credentials or parent paths.')
-  const failed = () => boardError('Cannot publish this file. Use a regular UTF-8 Markdown file inside the registered project, at most 64 KiB.')
+  const failed = () => boardError('Cannot publish this file. Use a regular UTF-8 Markdown file inside the registered project, at most 1 MiB.')
   try {
     const root = await fs.promises.realpath(project)
     if ((expectedRoot && root !== expectedRoot) || root === path.parse(root).root || root === await fs.promises.realpath(os.homedir())) return failed()
