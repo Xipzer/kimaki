@@ -12,7 +12,7 @@ import { seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTest
 
 const source = process.env['VOCORUM_BOARD_TEST_SOURCE']
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), reply('fig-marker', 'fig ok')]
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), reply('fig-marker', 'fig ok'), reply('long-marker', Array.from({ length: 120 }, (_, i) => `Paragraph ${i} of a long answer that Discord would split.`).join('\n\n'))]
 const machine = 'queue-fixture'
 
 let temp: any, owner: any, server: OpencodeTestServer, bot: BotHandle | undefined
@@ -70,4 +70,20 @@ test.skipIf(!source)('queue, move first, remove and fork through the hub', async
   const forked = await waitFor({ label: 'fork thread reported', timeout: 20_000, check: async () => { const e = await extra(fig.id); return e.fork_thread ? e : null } })
   expect(forked).toMatchObject({ delivery: 'fork', delivery_outcome: 'delivered' })
   await waitFor({ label: 'fork answered', timeout: 20_000, check: async () => (await texts(forked.fork_thread)).includes('fig ok') || null })
+})
+
+test.skipIf(!source)('a long reply reaches the hub as one message, not 2000-character pieces', async () => {
+  const { hub } = temp
+  const send = (channel: string, json: Record<string, unknown>) => owner.json(`/client/channels/${channel}/messages`, { method: 'POST', json })
+  await send('300000000000000002', { content: 'Write long-marker' })
+  // waitFor stops at 10 s; the run needs its own thread and turn first.
+  let long: any = null
+  for (const end = Date.now() + 40_000; !long && Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
+    long = await hub.twin.prisma.message.findFirst({ where: { content: { contains: 'Paragraph 119' } } })
+  }
+  expect(long).not.toBeNull()
+  const pieces = await hub.twin.prisma.message.count({ where: { channelId: long.channelId, content: { contains: 'Paragraph' } } })
+  expect(pieces).toBe(1)
+  expect(long.content.length).toBeGreaterThan(4000)
+  expect(long.content).toContain('Paragraph 0 of')
 })
