@@ -22,7 +22,15 @@ force=${1:-}
 mkdir -p "$state"
 g() { git -C "$repo" "$@"; }
 
-[ -n "${FORK_WATCH_NO_FETCH:-}" ] || g fetch -q --prune "$upstream" 2>"$state/fetch.err" || { echo "fork-watch: fetch failed: $(head -c 300 "$state/fetch.err")"; exit 0; }
+# A failed fetch skips this run (exit 1); only a run of failures wakes the session.
+if [ -z "${FORK_WATCH_NO_FETCH:-}" ] && ! g fetch -q --prune "$upstream" 2>"$state/fetch.err"; then
+  fails=$(( $(cat "$state/fetch-fails" 2>/dev/null || echo 0) + 1 ))
+  echo "$fails" > "$state/fetch-fails"
+  [ "$fails" -ge 6 ] && [ $(( fails % 6 )) -eq 0 ] || exit 1
+  echo "fork-watch: fetch failed $fails times in a row: $(head -c 300 "$state/fetch.err")"
+  exit 0
+fi
+rm -f "$state/fetch-fails"
 
 main=$(g rev-parse "$upstream/main")
 heads=$(g for-each-ref --format='%(refname:short) %(objectname:short)' "refs/remotes/$upstream" | grep -v "^$upstream/HEAD" | sort)
