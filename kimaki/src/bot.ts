@@ -98,6 +98,8 @@ export type Bot = {
   peerDataDirs: readonly string[]
   // Base URL of the Vocorum hub this bot is connected to, when it mirrors a peer (mirror.ts).
   hubUrl: string | null
+  // Fork: base URL of the Vocorum hub this bot runs on, mirroring or not (hub-threads.ts).
+  hubGateway: string | null
   features: BotFeatures
 }
 

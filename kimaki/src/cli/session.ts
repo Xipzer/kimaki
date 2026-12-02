@@ -171,6 +171,17 @@ export function registerSessionActionCommands(cli: Goke) {
     .option('--data-dir <path>', DATA_DIR_HELP)
     .action(async (id, options) => action({ route: 'session.abort', dataDir: options.dataDir, input: targetOrEnv(id) }))
 
+  cli.command('session role [text]', 'Set the one-line role shown under the thread name on a Vocorum hub')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('-s, --session <id>', SESSION_HELP)
+    .option('--clear', 'Remove the role line')
+    .action(async (text, options) => action({ route: 'session.role', dataDir: options.dataDir, input: { ...(text && { text: String(text) }), ...(options.clear && { clear: true }), ...targetOrEnv(options.session) } }))
+
+  cli.command('hub titles', 'Give a Vocorum hub the first titles of threads renamed before it kept titles (dry run unless --send)')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('--send', 'Send them (the hub adds a title only when it is older than every title it has)')
+    .action(async (options) => action({ route: 'hub.titles', dataDir: options.dataDir, input: { ...(options.send && { send: true }) } }))
+
   cli.command('session archive [id]', 'Archive a session thread')
     .option('--data-dir <path>', DATA_DIR_HELP)
     .action(async (id, options) => action({ route: 'session.archive', dataDir: options.dataDir, input: targetOrEnv(id) }))
