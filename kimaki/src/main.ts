@@ -32,6 +32,7 @@ import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
 import { createWorkspaceBoards } from './workspace-board.ts'
 import { createHubQueues } from './hub-queues.ts'
+import { createHubLive } from './hub-live.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
 const HUB_TEXT_LIMIT = 1_000_000
@@ -269,7 +270,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     peerDataDirs: (options.peerDataDirs ?? []).map((dir) => path.resolve(dir)),
     hubUrl,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
-    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, queues: createHubQueues({ hubUrl: privateGateway }) },
+    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
   }
   if (bot.peerDataDirs.length > 0) mirror.adopt = (sessionId, held) => adoptPeerSession(bot, { sessionId, held })
   const scheduler = createScheduler({
@@ -281,6 +282,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   lock.handle((route, input, signal) => runLockRoute(bot, { route: route.slice('/kimaki/'.length), input, signal }))
   // Before login: gateway-proxy replays missed messages right after READY.
   ingress.register(bot)
+  const stopLive = bot.features.live.start(bot)
+  cleanup.defer(async () => stopLive())
   const stopQueues = bot.features.queues.start(bot)
   cleanup.defer(async () => stopQueues())
   voiceCalls.register(bot)
