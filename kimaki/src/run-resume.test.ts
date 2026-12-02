@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { causeOf, formatWait, resumeModels } from './run-resume.ts'
+import { causeOf, resumeModels } from './run-resume.ts'
 import { emptyView, reduce, type ThreadView } from './thread-reducer.ts'
 import { DEFAULT_PREFS } from './test/replay.ts'
 
@@ -53,10 +53,6 @@ test('a blocked run offers the thread\'s recent models, then the preferred ones,
 const retry = (view: ThreadView, at: number, waitMs: number, error = { type: 'provider.rate-limit', message: "This request would exceed your account's rate limit" }) =>
   reduce({ view, prefs: DEFAULT_PREFS, event: { id: `r${at}`, created: at, type: 'session.retry.scheduled', data: { sessionID, assistantMessageID: 'msg_a', attempt: 2, at: at + waitMs, error } } as never })
 
-test('waits read as time, not seconds', () => {
-  expect([9_000, 59_000, 61_000, 3_600_000, 211_158_000].map(formatWait)).toEqual(['9s', '59s', '1m', '1h', '58h 39m'])
-})
-
 test('a long wait says when it retries and offers Retry now and other models; a short one stays a plain line', () => {
   const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
   const short = retry(view, 2_000, 9_000)
@@ -64,7 +60,8 @@ test('a long wait says when it retries and offers Retry now and other models; a 
   expect(short.view.waiting).toBeNull()
   const long = retry(view, Date.UTC(2026, 11, 2, 1, 26), 211_158_000)
   const [line] = shown(long.effects)
-  expect(line!.content.split('\n')[0]).toBe("-# retrying in 58h 39m, at 4 Dec 12:05 UTC (attempt 2): This request would exceed your account's rate limit")
+  const until = Math.round((Date.UTC(2026, 11, 2, 1, 26) + 211_158_000) / 1000)
+  expect(line!.content.split('\n')[0]).toBe(`-# retrying <t:${until}:R>, <t:${until}:f> (attempt 2): This request would exceed your account's rate limit`)
   expect(line!.ids[0]).toMatch(/^run-resume:[0-9a-z]+:wait$/)
   expect(line!.ids).toHaveLength(2)
   expect((long.effects.find((e: any) => e.type === 'show') as any).notify).toBe(true)

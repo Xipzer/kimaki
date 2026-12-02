@@ -12,7 +12,7 @@
 //   any other run starts first      ─▶ line edited: "A newer run started"
 //
 // The same controls sit on a retry that waits a long time (a rate limit can wait for days):
-//   session.retry.scheduled, wait >= retryNowAfterMs ─▶ "retrying in 58h 39m, at <time>" + controls
+//   session.retry.scheduled, wait >= retryNowAfterMs ─▶ "retrying <t:…:R>, <t:…:f>" + controls
 //     run-resume:<attempt>:wait  button "Retry now", and a select of other models
 //     run-resume:<attempt>:login "How to log in", when the login is the cause
 //   press ─▶ interrupt the waiting run ─▶ [switch model] ─▶ the same hidden note
@@ -68,26 +68,12 @@ export function failureMessage({ failure, models, first = [] }: { failure: Failu
   return { content: failure.text, components: [buttonRow([button({ customId: id(cause), label: 'Resume', style: ButtonStyle.Primary })])] }
 }
 
-// "45s", "12m", "58h 39m": a wait a person can read.
-export function formatWait(ms: number): string {
-  const seconds = Math.max(1, Math.ceil(ms / 1_000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes}m`
-  return minutes % 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes / 60}h`
-}
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-function utcTime(at: number): string {
-  const d = new Date(at)
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`
-}
-
 export function newWaiting({ error, at, until, attempt, model }: { error: StructuredError; at: number; until: number; attempt: number; model: ModelRef | null }): Waiting {
   const message = error.message.replace(/\s+/g, ' ').slice(0, 200)
   return {
     attempt: at.toString(36), cause: causeOf(error).cause, until, message: error.message, model: model ? `${model.providerID}/${model.id}` : null,
-    text: asSubtext(`retrying in ${formatWait(until - at)}, at ${utcTime(until)} (attempt ${attempt}): ${message}`),
+    // Discord timestamp markup: Discord and Vocorum both show it in the reader's time zone and keep "in 58 hours" current.
+    text: asSubtext(`retrying <t:${Math.round(until / 1000)}:R>, <t:${Math.round(until / 1000)}:f> (attempt ${attempt}): ${message}`),
   }
 }
 

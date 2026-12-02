@@ -65,7 +65,7 @@ test('a run waiting to retry offers Retry now; a press stops the wait and carrie
   await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Count to the limit-marker' })
   const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 10_000, predicate: (t) => !before.has(t.id) })).id
   const line = await waitFor({ label: 'waiting line', timeout: 20_000, check: async () => (await twin.discord.thread(thread).getMessages()).find((m) => JSON.stringify(m.components ?? []).includes(':wait')) ?? null })
-  expect(line.content).toMatch(/^-# retrying in \d+s, at \d+ \w+ \d\d:\d\d UTC \(attempt 2\): This request would exceed/)
+  expect(line.content).toMatch(/^-# retrying <t:(\d+):R>, <t:\1:f> \(attempt 2\): This request would exceed/)
   const button = (line.components![0] as any).components.find((c: any) => c.label === 'Retry now')
   expect(button.custom_id).toMatch(/^run-resume:[0-9a-z]+:wait$/)
   await twin.discord.simulateButtonClick({ channelId: thread, userId: TEST_USER_ID, messageId: line.id, customId: button.custom_id, guildId: twin.discord.guildId })
