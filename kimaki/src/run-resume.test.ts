@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { causeOf, resumeModels } from './run-resume.ts'
+import { causeOf, formatWait, resumeModels } from './run-resume.ts'
 import { emptyView, reduce, type ThreadView } from './thread-reducer.ts'
 import { DEFAULT_PREFS } from './test/replay.ts'
 
@@ -48,4 +48,45 @@ test('the resume note, seen on either chat, marks the line resumed by its presse
 test('a blocked run offers the thread\'s recent models, then the preferred ones, then the rest, never the blocked one', () => {
   const models = { 'a/one': { name: 'One' }, 'a/two': { name: 'Two' }, 'b/three': { name: 'Three' }, 'b/four': { name: 'Four' } }
   expect(resumeModels({ models, first: ['b/four', 'a/one', 'gone/model', 'b/three'], blocked: 'a/one' }).map(([ref]) => ref)).toEqual(['b/four', 'b/three', 'a/two'])
+})
+
+const retry = (view: ThreadView, at: number, waitMs: number, error = { type: 'provider.rate-limit', message: "This request would exceed your account's rate limit" }) =>
+  reduce({ view, prefs: DEFAULT_PREFS, event: { id: `r${at}`, created: at, type: 'session.retry.scheduled', data: { sessionID, assistantMessageID: 'msg_a', attempt: 2, at: at + waitMs, error } } as never })
+
+test('waits read as time, not seconds', () => {
+  expect([9_000, 59_000, 61_000, 3_600_000, 211_158_000].map(formatWait)).toEqual(['9s', '59s', '1m', '1h', '58h 39m'])
+})
+
+test('a long wait says when it retries and offers Retry now and other models; a short one stays a plain line', () => {
+  const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
+  const short = retry(view, 2_000, 9_000)
+  expect(short.effects).toEqual([{ type: 'send', text: "-# retrying in 9s (attempt 2): This request would exceed your account's rate limit" }])
+  expect(short.view.waiting).toBeNull()
+  const long = retry(view, Date.UTC(2026, 11, 2, 1, 26), 211_158_000)
+  const [line] = shown(long.effects)
+  expect(line!.content.split('\n')[0]).toBe("-# retrying in 58h 39m, at 4 Dec 12:05 UTC (attempt 2): This request would exceed your account's rate limit")
+  expect(line!.ids[0]).toMatch(/^run-resume:[0-9a-z]+:wait$/)
+  expect(line!.ids).toHaveLength(2)
+  expect((long.effects.find((e: any) => e.type === 'show') as any).notify).toBe(true)
+})
+
+test('the waiting line loses its controls when the retry happens, when another run starts, or says who retried', () => {
+  const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
+  const waiting = retry(view, 2_000, 600_000).view
+  const key = `run-resume:${(2_000).toString(36)}`
+  // A user message interrupts and starts a new run.
+  expect(shown(start(waiting, 5_000).effects)).toEqual([{ type: 'edit', key, content: expect.not.stringContaining('\n'), ids: [] }])
+  // The retry time passes and the run goes on.
+  const later = reduce({ view: waiting, prefs: DEFAULT_PREFS, event: { id: 'ok', created: 700_000, durable, type: 'session.execution.succeeded', data: { sessionID } } as never })
+  expect(shown(later.effects)[0]).toMatchObject({ type: 'edit', key, ids: [] })
+  // Retry now: the note names who pressed.
+  const note = reduce({ view: waiting, prefs: DEFAULT_PREFS, event: { id: 'n', created: 3_000, durable, type: 'session.inbox.enqueued', data: { sessionID, inboxID: 'msg_n', item: { id: 'msg_n', sessionID, time: { created: 3_000 }, type: 'synthetic', delivery: 'steer', payload: { text: 'Continue', metadata: { kimakiResume: { attempt: (2_000).toString(36), by: 'Xipz' } } } } } } as never })
+  expect(shown(note.effects)[0]!.content).toMatch(/\n-# Retried now by Xipz$/)
+  expect(note.view.waiting).toBeNull()
+})
+
+test('a wait caused by a bad login offers the login steps first', () => {
+  const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
+  const ids = shown(retry(view, 2_000, 600_000, { type: 'provider.auth', message: 'Refresh token not found or invalid' }).effects)[0]!.ids
+  expect(ids.slice(0, 2)).toEqual([`run-resume:${(2_000).toString(36)}:login`, `run-resume:${(2_000).toString(36)}:wait`])
 })

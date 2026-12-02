@@ -33,7 +33,7 @@ import type {
 
 import type { Verbosity } from './db.ts'
 import { thinkingDelta, thinkingEnded, thinkingStarted, type Thinking, type ThinkingEffect } from './thinking-status.ts'
-import { failureMessage, newFailure, readResumeMark, resumeKey, settledMessage, type Failure } from './run-resume.ts'
+import { failureMessage, newFailure, newWaiting, readResumeMark, resumeKey, settledMessage, waitingMessage, type Failure, type Waiting } from './run-resume.ts'
 import {
   asSubtext,
   button,
@@ -150,6 +150,8 @@ export type ThreadView = {
   thinking: Thinking | null
   // Fork: the last root run failed and its Resume button is live (run-resume.ts).
   failure: Failure | null
+  // Fork: the root run waits a long time to retry and its Retry now controls are live (run-resume.ts).
+  waiting: Waiting | null
   // Fork: models this thread ran on, newest first (run-resume.ts orders its choices by them).
   recentModels: readonly string[]
   // Questions and permission requests waiting for the user (root and children).
@@ -246,6 +248,8 @@ export type Prefs = {
   models: Readonly<Record<string, { name: string; context: number }>>
   // Fork (run-resume.ts): models offered first after the thread's own, as providerID/id.
   preferredModels?: readonly string[]
+  // Fork (run-resume.ts): a retry that waits at least this long carries Retry now. Default 60 s.
+  retryNowAfterMs?: number
 }
 
 const RETRY_NOTICE_INTERVAL_MS = 10_000
@@ -289,6 +293,7 @@ export function emptyView({
     commandPending: null,
     thinking: null,
     failure: null,
+    waiting: null,
     recentModels: [],
     forms: {},
     permissions: {},
@@ -459,10 +464,14 @@ function applyOpencode({ draft, event, prefs, emit }: Context & { event: V2Event
     // Fork (run-resume.ts): a Resume press, seen the same way on both chats.
     const mark = !child ? readResumeMark(metadata) : null
     if (mark) {
+      const on = mark.model ? ` on ${prefs.models[mark.model]?.name ?? mark.model}` : ''
       if (draft.failure?.attempt === mark.attempt) {
-        const on = mark.model ? ` on ${prefs.models[mark.model]?.name ?? mark.model}` : ''
         emit({ type: 'edit', key: resumeKey(mark.attempt), messages: [settledMessage(draft.failure, `Resumed${on} by ${mark.by}`)] })
         draft.failure = null
+      }
+      if (draft.waiting?.attempt === mark.attempt) {
+        emit({ type: 'edit', key: resumeKey(mark.attempt), messages: [settledMessage(draft.waiting, mark.model ? `Switched to ${prefs.models[mark.model]?.name ?? mark.model} by ${mark.by}` : `Retried now by ${mark.by}`)] })
+        draft.waiting = null
       }
       return
     }
@@ -491,8 +500,17 @@ function closeThinking({ draft, prefs, emit }: Context) {
   draft.thinking = null
 }
 
+// Fork: the waiting line loses its controls once they have nothing left to act on.
+function closeWaiting({ draft, emit }: Context) {
+  if (!draft.waiting) return
+  emit({ type: 'edit', key: resumeKey(draft.waiting.attempt), messages: [textOnly(draft.waiting.text)] })
+  draft.waiting = null
+}
+
 function applyRoot(context: Context & { event: V2Event }) {
   const { draft, event, prefs, emit } = context
+  // The retry it waited for has happened: whatever follows is the run going on.
+  if (draft.waiting && 'created' in event && event.created >= draft.waiting.until && event.type !== 'session.inbox.enqueued') closeWaiting(context)
   switch (event.type) {
     case 'session.moved':
       draft.directory = event.data.location.directory
@@ -500,6 +518,7 @@ function applyRoot(context: Context & { event: V2Event }) {
       return
     case 'session.execution.started':
       draft.turn ??= newTurn(event.created)
+      closeWaiting(context)
       if (draft.failure) {
         emit({ type: 'edit', key: resumeKey(draft.failure.attempt), messages: [settledMessage(draft.failure, 'A newer run started')] })
         draft.failure = null
@@ -582,11 +601,21 @@ function applyRoot(context: Context & { event: V2Event }) {
       draft.lastKind = 'text'
       return
     }
-    case 'session.retry.scheduled':
+    case 'session.retry.scheduled': {
+      // Fork (run-resume.ts): a long wait says when, and can be retried now or moved to another model.
+      if (event.data.at - event.created >= (prefs.retryNowAfterMs ?? 60_000)) {
+        closeWaiting(context)
+        const waiting = newWaiting({ error: event.data.error, at: event.created, until: event.data.at, attempt: event.data.attempt, model: draft.turn?.model ?? null })
+        draft.waiting = waiting
+        draft.lastRetryAt = event.created
+        emit({ type: 'show', key: resumeKey(waiting.attempt), messages: [waitingMessage({ waiting, models: prefs.models, first: [...draft.recentModels, ...(prefs.preferredModels ?? [])] })], replyTo: null, notify: true })
+        return
+      }
       if (draft.lastRetryAt !== null && event.created - draft.lastRetryAt < RETRY_NOTICE_INTERVAL_MS) return
       draft.lastRetryAt = event.created
       emit({ type: 'send', text: formatRetry({ attempt: event.data.attempt, delayMs: event.data.at - event.created, message: event.data.error.message }) })
       return
+    }
     // User `!cmd` (session.shell): shown at every verbosity.
     case 'session.shell.started':
       return toolLine(context, formatShellStarted(event.data.shell.command))
@@ -612,6 +641,7 @@ function applyRoot(context: Context & { event: V2Event }) {
     case 'session.compaction.failed':
       return toolLine(context, formatError(`compaction failed: ${event.data.error.message}`))
     case 'session.execution.succeeded': {
+      closeWaiting(context)
       closeThinking(context)
       endCompaction(context)
       if (draft.turn) emitFooter({ ...context, turn: draft.turn, at: event.created, notify: !draft.turn.slept })
@@ -621,6 +651,7 @@ function applyRoot(context: Context & { event: V2Event }) {
       return
     }
     case 'session.execution.failed': {
+      closeWaiting(context)
       closeThinking(context)
       endCompaction(context)
       const model = draft.turn?.model ?? null

@@ -99,6 +99,7 @@ export function createEventLoop({
   // old models until it finishes. Failed loads are removed so the next call retries.
   // Fork (run-resume.ts): models a blocked run offers right after the thread's own, as providerID/id.
   const PREFERRED_MODELS = (process.env['KIMAKI_RESUME_MODELS'] ?? '').split(',').map((m) => m.trim()).filter(Boolean)
+  const RETRY_NOW_AFTER_MS = /^\d+$/.test(process.env['KIMAKI_RETRY_NOW_AFTER_MS'] ?? '') ? Number(process.env['KIMAKI_RETRY_NOW_AFTER_MS']) : undefined
   const modelCatalog = new Map<string, { load: Promise<void>; models: Prefs['models'] | null }>()
   const coldThreads = new Map<string, Held>()
   const unknownSessions = new Map<string, Held>()
@@ -151,7 +152,7 @@ export function createEventLoop({
     if (!view) return
     const verbosity = state.verbosity[view.channelId] ?? verbosityFromV1(null)
     const models = modelCatalog.get(view.directory)?.models ?? {}
-    const result = reduce({ view, event, prefs: { verbosity, models, preferredModels: PREFERRED_MODELS } })
+    const result = reduce({ view, event, prefs: { verbosity, models, preferredModels: PREFERRED_MODELS, ...(RETRY_NOW_AFTER_MS !== undefined && { retryNowAfterMs: RETRY_NOW_AFTER_MS }) } })
     if (result.view === view) effects.run(threadId, result.effects)
     else commit({ threadId, effects: result.effects, update: (current) => ({ threads: { ...current.threads, [threadId]: result.view } }) })
     if (event.type === 'session.moved' && event.data.sessionID === view.sessionId) void loadModels(event.data.location.directory)
