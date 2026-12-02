@@ -84,11 +84,11 @@ test('a secret in one block redacts that block and never refuses the Board', () 
   expect(renderBoard('Secrets', 'Password: fixture-value and max_tokens=4096', 1)).toMatchObject({ body: 'Password: [redacted] and max_tokens=4096', notes: ['Some text had a secret; it shows as [redacted].'] })
 })
 
-test('only 40 blocks draw and ids are unique, in the hub order', () => {
+test('only 200 blocks draw and ids are unique, in the hub order', () => {
   const block = (id: string) => '```board:status\n{"id":"' + id + '","items":[{"label":"a","value":"b"}]}\n```'
-  const doc = renderBoard('Many', [block('same'), block('same'), ...Array.from({ length: 40 }, (_, i) => block(`b${i}`))].join('\n'), 1)
+  const doc = renderBoard('Many', [block('same'), block('same'), ...Array.from({ length: 200 }, (_, i) => block(`b${i}`))].join('\n'), 1)
   if (doc instanceof Error) throw doc
-  expect(doc.notes).toEqual(['Block 2 (board:status) is shown as text: Another block already uses id "same".', 'Block 42 (board:status) is shown as text: Only 40 blocks are drawn per board.'])
+  expect(doc.notes).toEqual(['Block 2 (board:status) is shown as text: Another block already uses id "same".', 'Block 202 (board:status) is shown as text: Only 200 blocks are drawn per board.'])
 })
 
 test('a long padded line is checked in linear time', () => {

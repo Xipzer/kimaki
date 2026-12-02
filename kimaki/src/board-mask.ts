@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum ea8568f2: src/workspace-board.ts from "// --- Masking"
+// Fork: copied unchanged from public Vocorum d411c35b: src/workspace-board.ts from "// --- Masking"
 // through cleanBlock, then maskBlocks, and SECRET_NAME and SECRET_PATTERNS from src/discord/local.ts.
 // It is the hub's own masking, run before publishing so the hub stores exactly what Kimaki sent.
 import { blockText, checkBlock, readBlock, splitBoard, type Parsed } from './board-blocks.ts'
@@ -212,6 +212,9 @@ export function mask(text: string) {
   safe = safe.replace(BEARER, `$1${REDACTED}`).replace(URL_PASSWORD, `$1${REDACTED}`)
   return maskAssigned(safe)
 }
+
+// The same masking for a line of text kept elsewhere (agent-queues.ts).
+export const maskSecrets = (text: string) => mask(text)
 
 // A value kept beside a name: a status item's value under a label that is a secret's name, a
 // table cell in a row or a column that starts with one, a JSON field whose key is one. One
