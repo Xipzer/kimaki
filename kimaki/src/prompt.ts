@@ -65,6 +65,9 @@ export type Sender = {
   sessionId?: string
   // `kimaki send --wait`: until this time (epoch ms) the sender waits for the result itself, so a run that ends before it sends no note.
   waitUntil?: number
+  // Fork: a click on an agent's button (agent-ui.ts), not a message the person typed: the other chat of a
+  // mirrored session shows it as the bot's "clicked" line, never as a message from the person.
+  clicked?: true
 }
 
 // Long enough for almost every prompt, short enough that a pasted log stays readable.
@@ -639,7 +642,7 @@ async function followUpModel(
 export async function send(
   bot: Bot,
   input: SendInput,
-  { localOnly = false, task, shownIn }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string } = {},
+  { localOnly = false, task, shownIn, clicked }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string; clicked?: boolean } = {},
 ) {
   const reserved = reservedBoardFile(input.files)
   if (reserved) return reserved
@@ -661,7 +664,7 @@ export async function send(
   }
   const messageId = shownIn ?? crypto.randomUUID()
   // Also set without a session (routines, a terminal): it marks the prompt as not typed by a person.
-  const sender: Sender = { ...(input.senderSessionId && { sessionId: input.senderSessionId }), ...(input.wait !== undefined && { waitUntil: Date.now() + input.wait * 1000 }) }
+  const sender: Sender = { ...(input.senderSessionId && { sessionId: input.senderSessionId }), ...(input.wait !== undefined && { waitUntil: Date.now() + input.wait * 1000 }), ...(clicked && { clicked: true as const }) }
   const route = parseTextMessage({ content: input.prompt })
   if (!route) return new ConfigError({ reason: 'Prompt is empty' })
   if (input.agent && (route.kind === 'steer' || route.kind === 'btw')) route.agent = input.agent

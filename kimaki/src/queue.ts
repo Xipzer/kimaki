@@ -80,7 +80,7 @@ export function discordMessageId(messageId: string): string | null {
   return /^\d+$/.test(messageId) ? messageId : null
 }
 
-function inputFields({ payload, channelId, home = null }: { payload: { text: string; metadata?: { readonly [key: string]: JsonValue } }; channelId: string; home?: string | null }) {
+export function inputFields({ payload, channelId, home = null }: { payload: { text: string; metadata?: { readonly [key: string]: JsonValue } }; channelId: string; home?: string | null }) {
   const discord = payload.metadata?.['discord']
   // Sent outside Discord (TUI, other clients): echo it like V1 external sync did.
   if (!discord || typeof discord !== 'object' || Array.isArray(discord)) {
@@ -103,6 +103,11 @@ function inputFields({ payload, channelId, home = null }: { payload: { text: str
       return [{ name: file['name'], path: file['path'], ...(typeof id === 'string' && sourceId.test(id) && { id }), ...(typeof mime === 'string' && { contentType: mime }) }]
     })
     const mirror = typeof rawId === 'string' && sourceId.test(rawId) && typeof userId === 'string' ? { messageId: rawId, userId, username: name, label: who, text, files, ...(voiceNote && { voiceNote }) } : undefined
+    // Fork: a button click is shown by the bot's own "clicked" line (thread-reducer.ts), not as a message from the person.
+    const sender = payload.metadata?.['sender']
+    if (sender && typeof sender === 'object' && !Array.isArray(sender) && sender['clicked'] === true) {
+      return { external: true, text, username: who, messageId: null, replyTo: null, echo: null, mirror: undefined }
+    }
     // A prompt that carries its own line (a wake, a scheduled run) shows that line on both sides.
     const own = typeof discord['echo'] === 'string' ? discord['echo'] : null
     return { external: true, text, username: who, messageId: null, replyTo: null, echo: own ?? (text.trim() ? formatEcho({ username: who, text }) : null), mirror: own ? undefined : mirror }
