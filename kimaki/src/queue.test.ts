@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { formatEcho } from './queue.ts'
+import { inputFields, formatEcho } from './queue.ts'
 import { markdownPayloads } from './markdown/components.ts'
 
 test('echo puts block markdown on the line below the prefix', () => {
@@ -58,4 +58,12 @@ test('long subtext echo splits into messages that keep subtext on every line', (
   const lines = payloads.flatMap((payload) => String(Reflect.get(payload, 'content') ?? 'not text').split('\n'))
   expect(payloads.length).toBeGreaterThan(1)
   expect(lines.filter((line) => line !== '' && !line.startsWith('-# '))).toEqual([])
+})
+
+test('fork: a button click typed on the other chat is not mirrored as a message from the person', () => {
+  const discord = { userId: '111', username: 'xipz', messageId: '1578000000000000001', threadId: '222', threadName: 't', attachments: [], home: 'discord' }
+  const typed = inputFields({ payload: { text: 'hello there', metadata: { discord } }, channelId: '222', home: 'vocorum' })
+  expect(typed.mirror).toMatchObject({ messageId: '1578000000000000001', userId: '111' })
+  const click = inputFields({ payload: { text: 'User clicked: Approve and publish', metadata: { discord, sender: { clicked: true } } }, channelId: '222', home: 'vocorum' })
+  expect(click).toMatchObject({ external: true, echo: null, mirror: undefined, text: 'User clicked: Approve and publish' })
 })
