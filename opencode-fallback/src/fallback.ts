@@ -324,19 +324,24 @@ export function pick({
   accounts,
   blocks,
   now,
+  lastResort = new Set(),
 }: {
   ranking: readonly ModelRef[]
   accounts: Readonly<Record<string, readonly string[]>>
   blocks: readonly Block[]
   now: number
+  // Fork: accounts tried only after every other account and model (API keys: paid per token,
+  // where a subscription login is not). Among themselves they keep the ranking order.
+  lastResort?: ReadonlySet<string>
 }): Choice | undefined {
-  const candidates = ranking.flatMap((model) =>
+  const all = ranking.flatMap((model) =>
     (accounts[model.providerID] ?? []).map((credentialID) => ({
       model,
       credentialID,
       until: blockedUntil({ blocks, providerID: model.providerID, credentialID, modelID: model.id, now }),
     })),
   )
+  const candidates = [...all.filter((c) => !lastResort.has(c.credentialID)), ...all.filter((c) => lastResort.has(c.credentialID))]
   const free = candidates.find((candidate) => candidate.until === undefined)
   if (free) return { model: free.model, credentialID: free.credentialID }
   const dead = (candidate: (typeof candidates)[number]) =>

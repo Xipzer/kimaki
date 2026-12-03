@@ -80,9 +80,13 @@ export default Plugin.define({
     }
 
     // Saved accounts of a provider, active first.
+    // Fork: API keys, which the pick tries only after every subscription login.
+    const paidKeys = new Set<string>()
     async function accountsOf(providerID: string) {
       const integration = await ctx.integration.get({ integrationID: await integrationOf(providerID) }).catch(() => undefined)
-      const ids = (integration?.data.connections ?? []).flatMap((item) => (item.type === 'credential' ? [item.id] : []))
+      const credentials = (integration?.data.connections ?? []).filter((item) => item.type === 'credential')
+      for (const item of credentials) if (item.type === 'credential' && item.method === 'key') paidKeys.add(item.id)
+      const ids = credentials.map((item) => item.id)
       return ids.length === 0 ? [ENV_ACCOUNT] : ids
     }
 
@@ -261,7 +265,7 @@ export default Plugin.define({
         await Promise.all(providers.map(async (providerID) => [providerID, await accountsOf(providerID)] as const)),
       )
       const blocks = await readBlocks(now)
-      let choice = pick({ ranking: candidates, accounts, blocks, now })
+      let choice = pick({ ranking: candidates, accounts, blocks, now, lastResort: paidKeys })
       // Each failed check blocks the chosen account, so the loop ends. A waiting choice
       // is not checked: its token may be refreshed before the wait ends.
       while (choice && choice.waitUntil === undefined) {
@@ -269,7 +273,7 @@ export default Plugin.define({
         if (!failed) break
         await saveBlock(failed.block)
         blocks.push(failed.block)
-        choice = pick({ ranking: candidates, accounts, blocks, now })
+        choice = pick({ ranking: candidates, accounts, blocks, now, lastResort: paidKeys })
       }
       if (!choice) return
 

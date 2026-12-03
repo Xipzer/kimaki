@@ -62,17 +62,31 @@ async function requestToken({ body, methodID }: { body: Record<string, string>; 
   if (response instanceof Error) return response
   const text = await response.text().catch(() => '')
   if (!response.ok) return new AnthropicOAuthError({ reason: `token endpoint returned ${response.status}: ${text}` })
-  const json = errore.try(() => JSON.parse(text) as { access_token?: string; refresh_token?: string; expires_in?: number })
+  const json = errore.try(() => JSON.parse(text) as { access_token?: string; refresh_token?: string; expires_in?: number; account?: { email_address?: string } })
   if (json instanceof Error) return new AnthropicOAuthError({ reason: 'token response is not JSON', cause: json })
   if (!json.access_token || !json.refresh_token || !json.expires_in) return new AnthropicOAuthError({ reason: 'token response has no tokens' })
+  // Fork: the account's email names the login in /login (see `label` below).
+  const email = json.account?.email_address || (await claudeEmail(json.access_token))
   return Credential.OAuth.make({
     type: 'oauth',
     methodID,
+    ...(email && { metadata: { email } }),
     access: json.access_token,
     refresh: json.refresh_token,
     expires: Date.now() + json.expires_in * 1000,
   })
 }
+
+// Fork: the email of the Claude account a token belongs to, from the profile API Claude Code uses.
+export async function claudeEmail(access: string): Promise<string | undefined> {
+  const response = await fetch('https://api.anthropic.com/api/oauth/profile', {
+    headers: { authorization: `Bearer ${access}`, 'anthropic-beta': 'oauth-2025-04-20' },
+    signal: AbortSignal.timeout(5_000),
+  }).catch(() => undefined)
+  const body = response?.ok ? ((await response.json().catch(() => undefined)) as { account?: { email?: unknown } } | undefined) : undefined
+  return typeof body?.account?.email === 'string' && body.account.email ? body.account.email : undefined
+}
+const emailLabel = (credential: Credential.OAuth) => (typeof credential.metadata?.['email'] === 'string' ? credential.metadata['email'] : undefined)
 
 // OAuth callbacks fail by rejecting; OpenCode then ends the attempt.
 const tokenEffect = (input: { body: Record<string, string>; methodID: Integration.MethodID }) =>
@@ -197,7 +211,7 @@ const refresh = (credential: Credential.OAuth) =>
     Effect.flatMap((result) =>
       result instanceof RefreshFailure
         ? Effect.fail(new AnthropicOAuthError({ reason: result.message, cause: result.cause }))
-        : Effect.succeed(Credential.OAuth.make({ type: 'oauth', methodID: credential.methodID, access: result.access, refresh: result.refresh, expires: result.expires })),
+        : Effect.succeed(Credential.OAuth.make({ type: 'oauth', methodID: credential.methodID, access: result.access, refresh: result.refresh, expires: result.expires, ...(credential.metadata && { metadata: credential.metadata }) })),
     ),
   )
 
@@ -288,12 +302,14 @@ export default Plugin.define({
         editor.method.update({
           integrationID: 'anthropic',
           method: { id: METHOD_ID, type: 'oauth', label: 'Claude Pro/Max (browser)' },
+          label: emailLabel,
           authorize,
           refresh,
         })
         editor.method.update({
           integrationID: 'anthropic',
           method: { id: HEADLESS_METHOD_ID, type: 'oauth', label: 'Claude Pro/Max (headless)' },
+          label: emailLabel,
           authorize: authorizeHeadless,
           refresh,
         })
