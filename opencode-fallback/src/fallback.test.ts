@@ -384,3 +384,18 @@ describe('pick', () => {
     `)
   })
 })
+
+test('fork: an API key is the last resort, after every model on every subscription login', () => {
+  const now = 1_000_000
+  const ranking = [{ providerID: 'anthropic', id: 'claude-fable-5-2' }, { providerID: 'anthropic', id: 'claude-opus-5-5' }]
+  const fableLimited = (credentialID: string) => ({ providerID: 'anthropic', credentialID, modelID: 'claude-fable-5-2', reason: 'quota' as const, until: now + 3_600_000 })
+  const allLimited = (credentialID: string) => ({ providerID: 'anthropic', credentialID, modelID: '*', reason: 'quota' as const, until: now + 3_600_000 })
+  const accounts = { anthropic: ['login_a', 'key_a', 'login_b', 'key_b'] }
+  const lastResort = new Set(['key_a', 'key_b'])
+  // Fable is limited on both logins: opus on a login wins over fable on a key.
+  expect(pick({ ranking, accounts, blocks: [fableLimited('login_a'), fableLimited('login_b')], now, lastResort })).toEqual({ model: ranking[1], credentialID: 'login_a' })
+  expect(pick({ ranking, accounts, blocks: [fableLimited('login_a'), allLimited('login_b')], now, lastResort })).toEqual({ model: ranking[1], credentialID: 'login_a' })
+  // Every login used up: the keys, in order.
+  expect(pick({ ranking, accounts, blocks: [allLimited('login_a'), allLimited('login_b')], now, lastResort })).toEqual({ model: ranking[0], credentialID: 'key_a' })
+  expect(pick({ ranking, accounts, blocks: [allLimited('login_a'), allLimited('login_b'), allLimited('key_a')], now, lastResort })).toEqual({ model: ranking[0], credentialID: 'key_b' })
+})
