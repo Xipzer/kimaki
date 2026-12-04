@@ -230,8 +230,40 @@ export default Plugin.define({
       keepalive,
     })
 
+    // Fork: an API key is only used while no subscription login can take the turn. Before each primary
+    // request on a key, look for a login with usage left (also one whose limit has reset since) and move
+    // the session there: this request still goes out on the key, the next ones on the login.
+    let lastReturn = 0
+    async function backToLogins(sessionID: string, model: ModelRef, credentialID: string) {
+      if (Date.now() - lastReturn < 15_000) return
+      lastReturn = Date.now()
+      // Fills paidKeys after a restart, when no fallback ran yet.
+      await accountsOf(model.providerID)
+      if (!paidKeys.has(credentialID)) return
+      const now = Date.now()
+      const candidates = await rankingFor(model)
+      const providers = [...new Set(candidates.map((m) => m.providerID))]
+      const accounts = Object.fromEntries(await Promise.all(providers.map(async (providerID) => [providerID, await accountsOf(providerID)] as const)))
+      const blocks = await readBlocks(now)
+      let choice = pick({ ranking: candidates, accounts, blocks, now, lastResort: paidKeys })
+      // A login whose token does not resolve is blocked like in the retry hook, and the next one is tried.
+      while (choice && choice.waitUntil === undefined && !paidKeys.has(choice.credentialID) && choice.credentialID !== ENV_ACCOUNT) {
+        const failed = await loginBlock({ providerID: choice.model.providerID, credentialID: choice.credentialID, now })
+        if (!failed) break
+        await saveBlock(failed.block)
+        blocks.push(failed.block)
+        choice = pick({ ranking: candidates, accounts, blocks, now, lastResort: paidKeys })
+      }
+      if (!choice || choice.waitUntil !== undefined || paidKeys.has(choice.credentialID) || choice.credentialID === ENV_ACCOUNT) return
+      await ctx.credential.activate({ credentialID: choice.credentialID })
+      if (choice.model.providerID !== model.providerID || choice.model.id !== model.id) await ctx.session.switchModel({ sessionID, model: choice.model })
+      console.error(`[fallback] back from an API key to a login with usage left (${formatModel(choice.model)})`)
+    }
+
     await ctx.session.hook('model.request', async (event) => {
-      requests.set(event.sessionID, { kind: event.kind, credentialID: await activeCredential(event.model.providerID) })
+      const credentialID = await activeCredential(event.model.providerID)
+      requests.set(event.sessionID, { kind: event.kind, credentialID })
+      if (event.kind === 'primary') await backToLogins(event.sessionID, event.model, credentialID).catch(() => undefined)
     })
 
     await ctx.session.hook('http.response', async (event) => {
