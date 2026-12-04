@@ -25,6 +25,7 @@ import {
   classify,
   DEFAULT_BLOCK_MS,
   DEFAULT_MODELS,
+  CREDIT_TEXT,
   ENV_ACCOUNT,
   formatModel,
   isDeadLogin,
@@ -233,11 +234,18 @@ export default Plugin.define({
       requests.set(event.sessionID, { kind: event.kind, credentialID: await activeCredential(event.model.providerID) })
     })
 
-    await ctx.session.hook('http.response', (event) => {
+    await ctx.session.hook('http.response', async (event) => {
       if (event.response.ok) return
       const request = requests.get(event.sessionID)
       if (!request) return
       request.headers = Object.fromEntries(event.response.headers)
+      // Fork: an API key out of credit answers 400, which OpenCode does not retry, so this plugin
+      // never saw it and the key stayed in use for every session. Answered as a limit instead, it
+      // reaches the retry hook below, which blocks the key and moves on.
+      if (event.response.status === 400) {
+        const body = await event.response.clone().text().catch(() => '')
+        if (CREDIT_TEXT.test(body)) event.response = new Response(body, { status: 429, statusText: 'Too Many Requests', headers: event.response.headers })
+      }
     })
 
     await ctx.session.hook('retry', async (event) => {

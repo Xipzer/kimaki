@@ -27,6 +27,8 @@ import { FallbackRpc } from './index.ts'
 const served: Array<{ model: string; key: string; status: number }> = []
 // (model, key) pairs that answer 429 until `until`, with the limit Claude would name.
 const limited = new Map<string, { claim: string; until: number }>()
+// Fork: API keys with no credit left, answered like Anthropic does (400, not retried by OpenCode).
+const broke = new Set<string>()
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -46,6 +48,12 @@ const provider = http.createServer((request, response) => {
     const parsed: unknown = JSON.parse(body || '{}')
     const model = parsed && typeof parsed === 'object' && 'model' in parsed ? String(parsed.model) : ''
     const key = (request.headers.authorization ?? '').replace(/^Bearer /, '')
+    if (broke.has(key)) {
+      served.push({ model, key, status: 400 })
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' } }))
+      return
+    }
     const limit = limited.get(`${model} ${key}`)
     const rejected = limit !== undefined && limit.until > Date.now()
     served.push({ model, key, status: rejected ? 429 : 200 })
@@ -295,3 +303,22 @@ test('keepalive refreshes idle logins, blocks dead ones and replaces an active l
     ]
   `)
 }, 30_000)
+
+test('fork: an API key out of credit is blocked and the session moves on instead of failing', async () => {
+  logOnFailure()
+  limited.clear()
+  await client.rpc(FallbackRpc).clear({}, location())
+  broke.add('key-broke')
+  ids.broke = (await client.credential.create({ integrationID: 'gamma', label: 'broke', value: { type: 'key', key: 'key-broke' } })).id
+  expect(await activeLogin()).toEqual(['broke'])
+  const session = await client.session.create({ title: 'no credit', location: { directory: project } })
+  const result = await turn(session.id, 'hello')
+  expect(result.outcome).not.toMatchObject({ type: 'failed' })
+  expect(result.served[0]).toBe('fable key-broke 400')
+  expect(result.served.at(-1)).toMatch(/ 200$/)
+  expect(result.served.filter((line) => line.includes('key-broke'))).toHaveLength(1)
+  expect(await activeLogin()).not.toEqual(['broke'])
+  expect(await blocks()).toContain('broke * quota')
+  const block = ((await client.rpc(FallbackRpc).blocks({}, location())) as { blocks: Array<{ credentialID: string; until: number }> }).blocks.find((b) => b.credentialID === ids.broke)!
+  expect(block.until - Date.now()).toBeGreaterThan(11 * 3_600_000)
+}, 60_000)

@@ -193,6 +193,10 @@ export function isDeadLogin(message: string): boolean {
   return /invalid_grant|refresh token|returned 40[013]\b|revoked|unauthorized_client/i.test(message)
 }
 
+// An API key with no credit left: it stays empty until someone tops it up, so it is blocked long.
+export const CREDIT_TEXT = /credit balance is too low/i
+const CREDIT_BLOCK_MS = 12 * HOUR
+
 const QUOTA_TEXT = /usage_limit_reached|usage[-_\s]limit|insufficient[-_\s]quota|quota[-_\s]exceeded|credit balance|spending[-_\s]limit/i
 
 // Account limits OpenCode types itself (2.3+): ChatGPT sign-in, OpenCode Go, free tier, Console budget.
@@ -237,7 +241,7 @@ export function classify({ failed, now }: { failed: FailedRequest; now: number }
     providerID: model.providerID,
     credentialID,
     modelID: everyModel ? '*' : model.id,
-    until: reset !== undefined && reset > now ? reset : now + DEFAULT_BLOCK_MS[reason],
+    until: CREDIT_TEXT.test(text) ? now + CREDIT_BLOCK_MS : reset !== undefined && reset > now ? reset : now + DEFAULT_BLOCK_MS[reason],
     reason,
     ...(claim !== undefined && { claim }),
   }
