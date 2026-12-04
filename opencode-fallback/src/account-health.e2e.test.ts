@@ -187,7 +187,7 @@ async function turn(sessionID: string, text: string) {
   await client.session.prompt({ sessionID, text })
   await client.session.wait({ sessionID })
   const session = await client.session.get({ sessionID })
-  return { outcome: session.outcome, model: formatModel(session.model!), served: served.map((request) => `${request.model} ${request.key} ${request.status}`) }
+  return { outcome: session.outcome, model: session.model ? formatModel(session.model) : 'default', served: served.map((request) => `${request.model} ${request.key} ${request.status}`) }
 }
 
 async function activeLogin() {
@@ -320,5 +320,25 @@ test('fork: an API key out of credit is blocked and the session moves on instead
   expect(await activeLogin()).not.toEqual(['broke'])
   expect(await blocks()).toContain('broke * quota')
   const block = ((await client.rpc(FallbackRpc).blocks({}, location())) as { blocks: Array<{ credentialID: string; until: number }> }).blocks.find((b) => b.credentialID === ids.broke)!
-  expect(block.until - Date.now()).toBeGreaterThan(11 * 3_600_000)
+  expect(block.until - Date.now()).toBeGreaterThan(55 * 60_000)
 }, 60_000)
+
+test('fork: once a login has usage again, the next turn leaves the API key for it', async () => {
+  logOnFailure()
+  broke.clear()
+  limited.clear()
+  await client.rpc(FallbackRpc).clear({}, location())
+  // Every login limited: the key is the only way on.
+  const until = Date.now() + 4_000
+  for (const model of ['fable', 'opus']) limited.set(`${model} renewed-access`, { claim: 'seven_day', until })
+  await client.credential.activate({ credentialID: ids.main! })
+  const session = await client.session.create({ title: 'back to logins', location: { directory: project } })
+  expect((await turn(session.id, 'one')).served.at(-1)).toMatch(/key-main 200$/)
+  // The login's limit resets: the next turns go back to it without any error.
+  await sleep(Math.max(0, until - Date.now()) + 16_000)
+  await client.rpc(FallbackRpc).clear({}, location())
+  await turn(session.id, 'two')
+  const third = await turn(session.id, 'three')
+  expect(third.served).toEqual([expect.stringMatching(/renewed-access 200$/)])
+  expect(await activeLogin()).not.toEqual(['main'])
+}, 90_000)

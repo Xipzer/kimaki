@@ -193,9 +193,9 @@ export function isDeadLogin(message: string): boolean {
   return /invalid_grant|refresh token|returned 40[013]\b|revoked|unauthorized_client/i.test(message)
 }
 
-// An API key with no credit left: it stays empty until someone tops it up, so it is blocked long.
+// An API key with no credit left: skipped for an hour (it stays empty until someone tops it up), then tried again.
 export const CREDIT_TEXT = /credit balance is too low/i
-const CREDIT_BLOCK_MS = 12 * HOUR
+const CREDIT_BLOCK_MS = HOUR
 
 const QUOTA_TEXT = /usage_limit_reached|usage[-_\s]limit|insufficient[-_\s]quota|quota[-_\s]exceeded|credit balance|spending[-_\s]limit/i
 
