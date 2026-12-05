@@ -33,7 +33,7 @@ export type QueueItem = { id: string; messageId?: string; from?: QueueFrom; text
 type Outcome = 'delivered' | 'removed' | 'dropped'
 type Left = { id: string; outcome: Outcome; thread?: string; messageId?: string }
 type Sleep = { until: number; reason: string } | null
-type Report = { seq: number; items: QueueItem[]; left: Left[]; sleep: Sleep }
+type Report = { seq: number; items: QueueItem[]; left: Left[]; sleep: Sleep; merge_auto?: boolean }
 
 export function itemIdOf(inboxID: string): string {
   const message = inboxID.match(/^msg_discord_(\d+)/)
@@ -116,7 +116,9 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
       const messageId = id.startsWith('m') ? id.slice(1) : null
       if (messageId && chosen.get(messageId) === threadId) { out.push({ id, outcome: o.outcome, messageId }); chosen.delete(messageId) }
     }
-    return { seq: 0, items, left: out, sleep: sleeps.get(threadId) ?? null }
+    // Fork (queue-merge.ts): whether the thread merges its queued messages by itself.
+    const auto = bot?.features.queueMerge.isAuto(bot, threadId) ?? false
+    return { seq: 0, items, left: out, sleep: sleeps.get(threadId) ?? null, merge_auto: auto }
   }
 
   function remember(threadId: string, report: Report, body: string) {
@@ -128,7 +130,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     timers.delete(threadId)
     if (!on || moving.has(threadId)) return
     const report = reportOf(threadId)
-    const body = JSON.stringify({ items: report.items, sleep: report.sleep })
+    const body = JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false })
     if (report.left.length === 0 && sent.get(threadId)?.body === body) return
     if (report.left.length === 0 && !sent.has(threadId) && report.items.length === 0 && !report.sleep) return
     report.seq = seq()
@@ -187,7 +189,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const body = { threads: reports.map(({ thread, report }) => ({ thread, ...report, seq: seq() })) }
     const swept = await call('PUT', '/hub/queues', body)
     if (!swept?.ok) { logger.warn(`queue sweep: ${swept?.status ?? 'no answer'}`); return }
-    for (const { thread, report } of reports) remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep }))
+    for (const { thread, report } of reports) remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false }))
     logger.log(`hub queues: hello accepted, ${reports.length} thread(s) reported`)
   }
 
@@ -338,6 +340,9 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
         for (const t of timers.values()) clearTimeout(t)
         timers.clear()
       }
+    },
+    settingChanged(threadId: string) {
+      if (on) changed(threadId)
     },
     merging(ids: readonly string[]) {
       for (const inboxID of ids) merging.add(itemIdOf(inboxID))
