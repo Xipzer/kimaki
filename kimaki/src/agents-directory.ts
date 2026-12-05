@@ -2,7 +2,7 @@
 // agents that route work: one row per session thread, with what it is for and whether to disturb it.
 //
 //   thread_sessions ─▶ session (title, last use, routine) ─▶ status   busy | waiting | idle
-//   role files (this bot's and its peers')               ─▶ role      the one line set with `kimaki session role`
+//   role files (this bot's and its peers'), then the hub ─▶ role      the one line under the thread's name
 //   the session's last answer                             ─▶ contextTokens  what the next turn carries
 //
 // A session that both bots of a machine show (Discord and a Vocorum hub) is one row: ask either bot.
@@ -52,6 +52,39 @@ export function saveRole(dataDir: string, sessionId: string, role: string | null
   fs.writeFileSync(path.join(dataDir, ROLES_FILE), JSON.stringify(roles), { mode: 0o600 })
 }
 
+// Role lines as the hub has them (also those set on a device), by session: a bot on a hub reads
+// them for its own threads. An older hub has no such route: nothing then.
+export async function hubRoles(bot: Bot): Promise<Record<string, string>> {
+  if (!bot.hubGateway) return {}
+  const response = await fetch(`${bot.hubGateway}/hub/threads/meta`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null)
+  const body: unknown = response?.ok ? await response.json().catch(() => null) : null
+  const threads = body && typeof body === 'object' && Array.isArray((body as { threads?: unknown }).threads) ? (body as { threads: unknown[] }).threads : []
+  const { roots } = bot.store.getState()
+  const roles: Record<string, string> = {}
+  for (const entry of threads) {
+    if (!entry || typeof entry !== 'object') continue
+    const { thread, role_line: role } = entry as { thread?: unknown; role_line?: unknown }
+    const session = typeof thread === 'string' ? roots[thread] : undefined
+    if (session && typeof role === 'string' && role) roles[session] = role
+  }
+  return roles
+}
+
+// The same from the other bot of this machine (the one on the hub), through its lock port.
+async function peerRoles(dir: string): Promise<Record<string, string>> {
+  try {
+    const read = (name: string) => fs.promises.readFile(path.join(dir, name), 'utf8')
+    const [token, port] = await Promise.all([read('lock-token'), read('lock-port')])
+    if (!/^\d{1,5}$/.test(port.trim())) return {}
+    const response = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/agents.roles`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(12_000) })
+    const body: unknown = response.ok ? await response.json() : null
+    const roles = body && typeof body === 'object' ? (body as { roles?: unknown }).roles : null
+    return roles && typeof roles === 'object' ? Object.fromEntries(Object.entries(roles).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : {}
+  } catch {
+    return {}
+  }
+}
+
 export function lifecycleOf({ status, queued, routine, archived }: { status: AgentRow['status']; queued: number; routine: boolean; archived: boolean }): AgentRow['lifecycle'] {
   if (archived) return 'done'
   if (status === 'busy' || queued > 0) return 'live'
@@ -72,7 +105,9 @@ export async function listAgents(bot: Bot, { all = false }: { all?: boolean } = 
   ])
   if (active instanceof Error) return active
   const waiting = new Set([...(forms instanceof Error ? [] : forms.data.map((form) => form.sessionID)), ...(permissions instanceof Error ? [] : permissions.data.map((request) => request.sessionID))])
-  const roles = Object.assign({}, ...[...bot.peerDataDirs, bot.dataDir].map(readRoles)) as Record<string, string>
+  // What was set with `kimaki session role` here, then what the hub has (it also knows roles set on a device).
+  const fromHub = await Promise.all([hubRoles(bot), ...bot.peerDataDirs.map(peerRoles)])
+  const roles = Object.assign({}, ...[...bot.peerDataDirs, bot.dataDir].map(readRoles), ...fromHub) as Record<string, string>
   const { threads, roots } = bot.store.getState()
   const machine = os.hostname()
   const hub = bot.hubGateway !== null
