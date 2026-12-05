@@ -225,6 +225,42 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   expect(await change({ op: 'close', id: 'pear-shop' })).toEqual({ id: 'pear-shop', closed: true })
   expect(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sites.json'), 'utf8'))).toEqual({})
 
+  // The relay: the hub's site port reaches a web app on this machine through the bot, also its WebSocket.
+  {
+    const http = await import('node:http')
+    const https = await import('node:https')
+    const { WebSocketServer, default: WS } = await import('ws')
+    const app = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<html><head></head><body>shop ${req.url}</body></html>`))
+    new WebSocketServer({ server: app }).on('connection', (ws) => ws.on('message', (data) => ws.send(`echo ${data}`)))
+    await new Promise<void>((settle) => app.listen(0, '127.0.0.1', settle))
+    const appPort = (app.address() as { port: number }).port
+    temp.hub.workspace.sites.admit = async () => true
+    const ca = fs.readFileSync(path.join(temp.paths.ca, 'ca.crt'))
+    const get = (url: string, headers: Record<string, string> = {}) => new Promise<{ status: number; body: string }>((settle, reject) => {
+      https.get(url, { ca, headers }, (res) => { let body = ''; res.on('data', (c) => (body += c)); res.on('end', () => settle({ status: res.statusCode!, body })) }).on('error', reject)
+    })
+    try {
+      const live = (await change({ op: 'site', id: 'pear-live-site', port: appPort })) as { url: string }
+      const page = await waitFor({ label: 'the site through the relay', timeout: 20_000, check: async () => { const r = await get(`${live.url}cart?x=1`).catch(() => null); return r?.status === 200 ? r : null } })
+      expect(page.body).toBe('<html><head></head><body>shop /cart?x=1</body></html>')
+      // In the Workspace's frame the page carries the location script.
+      expect((await get(live.url, { 'sec-fetch-dest': 'iframe' })).body).toContain('vocorum/site-location')
+      const ws = new WS(`${live.url.replace('https', 'wss')}hmr`, { ca })
+      await new Promise((settle, reject) => { ws.on('open', settle); ws.on('error', reject) })
+      const echoed = new Promise<string>((settle) => ws.on('message', (data) => settle(String(data))))
+      ws.send('pears')
+      expect(await echoed).toBe('echo pears')
+      ws.close()
+      // Stopped: the hub reads it as stopped.
+      await new Promise((settle) => app.close(settle))
+      app.closeAllConnections?.()
+      expect((await get(live.url)).status).toBeGreaterThanOrEqual(500)
+      await change({ op: 'close', id: 'pear-live-site' })
+    } finally {
+      app.close()
+    }
+  }
+
   // Bound to its file: each save is the next version by itself, with no call from the agent.
   const boundFile = path.join(bot!.dataDir, 'workspace-bound.json')
   const versions = async (id: string) => ((await items()).find((item) => item.id === id)?.versions ?? []).length as number
