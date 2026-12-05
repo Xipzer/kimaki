@@ -94,6 +94,8 @@ const sendFields = {
   wait: z.number({ error: 'wait must be a number of seconds' }).positive({ error: 'wait must be a positive number of seconds' }).optional(),
   // OPENCODE_SESSION_ID of the shell that ran `kimaki send`: a coordinator wakes when the runs it prompted end.
   senderSessionId: text('senderSessionId').optional(),
+  // Fork (idea 1, K3): from an agent, stop the thread's run instead of waiting for it to finish.
+  interrupt: z.boolean({ error: 'interrupt must be boolean' }).optional(),
   // Fork: the sending session when it lives on another machine (`--from-*`, session-links.ts).
   sourceSessionId: text('sourceSessionId').optional(),
   sourceThreadId: text('sourceThreadId').optional(),
