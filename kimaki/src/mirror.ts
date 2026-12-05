@@ -25,7 +25,7 @@ import path from 'node:path'
 
 import { createClient } from '@libsql/client'
 import { MessageFlags } from 'discord-api-types/v10'
-import { ActivityType, Events } from 'discord.js'
+import { ActivityType, ChannelType, Events, Routes, type AnyThreadChannel, type DMChannel, type NonThreadGuildBasedChannel } from 'discord.js'
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
@@ -350,7 +350,7 @@ export function watchPeerRoutines(bot: Bot): () => void {
 
 // `kimaki buttons` and `upload-to-discord` run on the Kimaki that owns the session; the peer
 // shows the same on its chat. Fire and forget: the other chat must never slow or fail the call.
-export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo', input: Record<string, unknown>): void {
+export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel', input: Record<string, unknown>): void {
   for (const dir of bot.peerDataDirs) {
     void (async () => {
       const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
@@ -364,6 +364,61 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
       if (response instanceof Error || !response.ok) logger.warn(`${route} on the other chat failed: ${response instanceof Error ? response.message : response.status}`)
     })()
   }
+}
+
+// Fork: a rename on Discord reaches the hub. The hub has no connection to Discord: it learns a
+// channel's name when the hub-side bot adopts it, so a later rename never arrived.
+//
+//   Discord: thread, project channel or its category renamed
+//     ─▶ this (Discord-side) bot ─▶ peer bot, route `mirror.channel` ─▶ PUT /hub/mirror/channels/:id
+//
+// Only what the hub already has: project channels, their categories and the threads in them.
+export function watchRenames(bot: Bot): () => void {
+  if (bot.hubGateway || bot.peerDataDirs.length === 0) return () => undefined
+  const projectChannels = async () => new Set((await bot.db.query.channel_directories.findMany({ columns: { channel_id: true } }).catch(() => [])).map((row) => row.channel_id))
+  // The name last passed on, by channel. Not the event's before and after: a rename this bot made
+  // itself arrives with the new name on both sides. So a channel's first update is passed on
+  // whatever changed; the PUT is the same channel again when the name did not.
+  const told = new Map<string, string>()
+  const changed = (id: string, name: string) => {
+    if (told.get(id) === name) return false
+    told.set(id, name)
+    return true
+  }
+  const onThread = (_before: AnyThreadChannel, after: AnyThreadChannel) => {
+    if (!after.parentId || !changed(after.id, after.name)) return
+    void projectChannels().then((channels) => {
+      if (!channels.has(after.parentId!)) return
+      // The same fields as on adoption (peerThreadFor).
+      fanOutToPeers(bot, 'mirror.channel', { channel: { id: after.id, guild_id: after.guildId, type: after.type, name: after.name, parent_id: after.parentId } })
+      logger.log(`thread ${after.id} renamed on Discord to "${after.name}": told the other chat`)
+    })
+  }
+  const onChannel = (_before: DMChannel | NonThreadGuildBasedChannel, after: DMChannel | NonThreadGuildBasedChannel) => {
+    if (!('name' in after) || !changed(after.id, after.name)) return
+    void projectChannels().then(async (channels) => {
+      const mirrored = channels.has(after.id) || (after.type === ChannelType.GuildCategory && [...after.children.cache.keys()].some((id) => channels.has(id)))
+      if (!mirrored) return
+      // The whole channel as Discord gives it, as on adoption (syncPeerChannels).
+      const channel = await bot.discord.rest.get(Routes.channel(after.id)).catch(() => null)
+      if (!channel) return logger.warn(`channel ${after.id} was renamed on Discord and could not be read`)
+      fanOutToPeers(bot, 'mirror.channel', { channel })
+      logger.log(`channel ${after.id} renamed on Discord to "${after.name}": told the other chat`)
+    })
+  }
+  bot.discord.on(Events.ThreadUpdate, onThread)
+  bot.discord.on(Events.ChannelUpdate, onChannel)
+  return () => {
+    bot.discord.off(Events.ThreadUpdate, onThread)
+    bot.discord.off(Events.ChannelUpdate, onChannel)
+  }
+}
+
+// The hub-side bot's part: the channel as the other chat's bot saw it goes to the hub's mirror.
+export async function mirrorChannel(bot: Pick<Bot, 'hubUrl' | 'token'>, channel: Record<string, unknown>): Promise<{ mirrored: boolean }> {
+  const id = channel['id']
+  if (!bot.hubUrl || typeof id !== 'string' || !/^\d{1,20}$/.test(id)) return { mirrored: false }
+  return { mirrored: await hubPut(bot, `/hub/mirror/channels/${id}`, channel) }
 }
 
 // Like fanOutToPeers, for a caller that waits: true when a peer bot took it.

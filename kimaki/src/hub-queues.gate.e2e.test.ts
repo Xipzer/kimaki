@@ -139,6 +139,12 @@ test.skipIf(!source)('thread names: first titles from before the hub kept them, 
 
   await markRoutineThread(bot!, thread)
   await waitFor({ label: 'routine lifecycle', timeout: 15_000, check: async () => (await state()).lifecycle === 'routine' || null })
+
+  // A new session title (set on the other chat, or with `kimaki session title` elsewhere): the hub's thread follows, and keeps the old name.
+  await (await server.client()).session.update({ sessionID: bot!.store.getState().roots[thread]!, title: 'Crates   Counting Manager' })
+  await waitFor({ label: 'the hub thread renamed', timeout: 15_000, check: async () => (await state()).name === 'Crates Counting Manager' || null })
+  expect((await state()).title_history.map((title: any) => title.name)).toEqual(['Count the crates fig-marker', 'Crates Counting Manager'])
+  expect((await state()).original_title).toBe('Count the crates fig-marker')
 }, 120_000)
 
 test.skipIf(!source)('workspace items: a page is published, gets a version only when it changes, is refused with a secret, and is closed', async () => {

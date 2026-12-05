@@ -2,6 +2,7 @@
 // like Discord and a Vocorum hub on one machine. Here both are in one twin guild,
 // each with its own project channel for the same directory.
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
@@ -11,6 +12,7 @@ vi.hoisted(() => { process.env['KIMAKI_UPLOAD_PATIENCE_MS'] = '400' })
 
 import type { BotHandle } from './main.ts'
 import { runLockRoute } from './lock-routes.ts'
+import { mirrorChannel } from './mirror.ts'
 import { send } from './prompt.ts'
 import { TEST_USER_ID, slowTextMatcher, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
@@ -138,6 +140,47 @@ test('fork: an upload goes to both chats at once; a slow chat does not hold the 
   expect(await copies(discordThread, 'abandoned.txt')).toBe(0)
   expect(await copies(hubThread, 'slow-chat.txt')).toBe(1)
   expect(await copies(hubThread, 'abandoned.txt')).toBe(1)
+})
+
+test('fork: a thread renamed on Discord is passed to the other chat\'s bot, which puts it to the hub\'s mirror as on adoption', async () => {
+  const [discordThread] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
+  // One stand-in for both ends the test twin lacks: a peer bot's port, and the hub's mirror route.
+  const calls: Array<{ url: string; auth: string; body: any }> = []
+  const stand = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (chunk) => (raw += chunk))
+    req.on('end', () => { calls.push({ url: `${req.method} ${req.url}`, auth: String(req.headers.authorization), body: JSON.parse(raw) }); res.writeHead(200, { 'content-type': 'application/json' }).end('{}') })
+  })
+  await new Promise<void>((settle) => stand.listen(0, '127.0.0.1', settle))
+  const port = (stand.address() as { port: number }).port
+  const peer = tempDataDir()
+  fs.mkdirSync(peer, { recursive: true })
+  fs.writeFileSync(path.join(peer, 'lock-token'), 'peer-token')
+  fs.writeFileSync(path.join(peer, 'lock-port'), String(port))
+  const peers = discord.peerDataDirs as string[]
+  peers.push(peer)
+  try {
+    const thread = await discord.discord.channels.fetch(discordThread)
+    if (!thread?.isThread()) throw new Error('no Discord thread')
+    await thread.setName('Shop Graphics Orders')
+    const told = await waitFor({ label: 'the rename passed to the peer', timeout: 15_000, check: async () => calls.find((call) => call.url === 'POST /kimaki/mirror.channel') ?? null })
+    expect(told).toMatchObject({ auth: 'Bearer peer-token', body: { channel: { id: discordThread, guild_id: twin.discord.guildId, type: 11, name: 'Shop Graphics Orders', parent_id: twin.channelId } } })
+    // Another change of the same thread (not its name): nothing more is sent.
+    await thread.setRateLimitPerUser(5)
+    await sleep(1_000)
+    expect(calls.filter((call) => call.url === 'POST /kimaki/mirror.channel')).toHaveLength(1)
+
+    // The hub-side bot's part: that channel goes to the hub's mirror, with the bot's credential.
+    expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'machine:secret' }, told.body.channel)).toEqual({ mirrored: true })
+    expect(calls.at(-1)).toMatchObject({ url: `PUT /hub/mirror/channels/${discordThread}`, auth: 'Bot machine:secret', body: { name: 'Shop Graphics Orders', type: 11 } })
+    // A bot that is not on a hub, or a channel without an id: nothing is sent.
+    expect(await mirrorChannel({ hubUrl: null, token: 'x' }, told.body.channel)).toEqual({ mirrored: false })
+    expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'x' }, { id: '../admin', name: 'x' })).toEqual({ mirrored: false })
+  } finally {
+    peers.splice(peers.indexOf(peer), 1)
+    stand.close()
+    fs.rmSync(peer, { recursive: true, force: true })
+  }
 })
 
 test('prompts queued on Discord while the session is busy (typed and from the CLI) show in the hub', async () => {
