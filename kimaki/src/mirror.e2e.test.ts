@@ -231,3 +231,83 @@ test('editing or deleting a prompt on one chat edits or deletes its echo on the 
   await user.deleteMessage({ messageId: sent.id })
   await waitFor({ label: 'deleted echo', timeout: 10_000, check: async () => !(await twin.discord.thread(discordThread).text()).includes('Typed in Vocorum') })
 }, 120_000)
+
+test('fork: a Workspace item reaches the hub through the bot that is on it, and Discord gets the file as one message edited in place', async () => {
+  const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
+  const hubThread = threadOf(hub, sessionId)!
+  // The test's second bot is on the twin, not on a hub. One stand-in gives it one: the hub's item
+  // routes, and that bot's `workspace.copy` port, answered by its own code with a hub to publish to.
+  const taken: Array<{ url: string; auth: string; kind: unknown; type: unknown; body: string }> = []
+  let version = 0
+  let onHub: BotHandle = hub
+  const stand = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString()
+      const answer = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+      if (req.url === '/kimaki/workspace.copy') {
+        if (req.headers.authorization !== 'Bearer peer-token') return void answer(401, { error: 'no' })
+        return void hub.features.items.copy(onHub, JSON.parse(body)).then((result) => (result instanceof Error ? answer(400, { error: result.message }) : answer(200, result)))
+      }
+      if (!req.url?.startsWith('/hub/workspace/')) return void answer(404, { message: 'Not found' })
+      taken.push({ url: `${req.method} ${req.url}`, auth: String(req.headers.authorization), kind: req.headers['x-ws-kind'], type: req.headers['content-type'], body })
+      answer(200, req.method === 'DELETE' ? {} : { v: ++version })
+    })
+  })
+  await new Promise<void>((settle) => stand.listen(0, '127.0.0.1', settle))
+  const port = (stand.address() as { port: number }).port
+  onHub = { ...hub, hubGateway: `http://127.0.0.1:${port}` }
+  const peer = tempDataDir()
+  fs.mkdirSync(peer, { recursive: true })
+  fs.writeFileSync(path.join(peer, 'lock-token'), 'peer-token')
+  fs.writeFileSync(path.join(peer, 'lock-port'), String(port))
+  const peers = discord.peerDataDirs as string[]
+  const real = peers.splice(0, peers.length, peer)
+  const shown = async (threadId: string, title: string) => (await twin.discord.thread(threadId).getMessages()).filter((message) => message.content?.startsWith(`Workspace · ${title} · `))
+  const count = path.join(server.projectDirectory, 'crates.md')
+  try {
+    // A session Discord's bot owns: the hub's bot publishes it, and Discord's bot posts the file.
+    fs.writeFileSync(count, '# Crates: 1')
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'crates', sessionId, file: 'crates.md', title: 'Crate count' })).toMatchObject({ id: 'crates', v: 1 })
+    expect(taken).toMatchObject([{ url: `PUT /hub/workspace/${hubThread}/items/crates`, auth: expect.stringMatching(/^Bot /), kind: 'doc', type: 'text/markdown', body: '# Crates: 1' }])
+    const first = await waitFor({ label: 'the file on Discord', check: async () => (await shown(discordThread, 'Crate count'))[0] ?? null })
+    expect(first).toMatchObject({ content: 'Workspace · Crate count · v1', attachments: [{ filename: 'crates.md' }] })
+
+    // The next version edits that message; the same bytes again change nothing anywhere.
+    fs.writeFileSync(count, '# Crates: 2')
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'crates', sessionId, file: 'crates.md' })).toMatchObject({ id: 'crates', v: 2 })
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'crates', sessionId, file: 'crates.md' })).toMatchObject({ id: 'crates', v: 2, unchanged: true })
+    expect(taken.map((call) => call.body)).toEqual(['# Crates: 1', '# Crates: 2'])
+    await waitFor({ label: 'the message edited', check: async () => ((await shown(discordThread, 'Crate count'))[0]?.content.endsWith('v2') ? true : null) })
+    const second = await shown(discordThread, 'Crate count')
+    expect(second).toHaveLength(1)
+    expect(second[0]).toMatchObject({ id: first.id, attachments: [{ filename: 'crates.md' }] })
+
+    // Closed: gone from the hub, and the message is deleted on Discord.
+    expect(await discord.features.items.change(discord, { op: 'close', id: 'crates', sessionId })).toMatchObject({ id: 'crates', closed: true })
+    expect(taken.at(-1)).toMatchObject({ url: `DELETE /hub/workspace/${hubThread}/items/crates` })
+    await waitFor({ label: 'the message deleted', check: async () => ((await shown(discordThread, 'Crate count')).length === 0 ? true : null) })
+
+    // A session the hub's bot owns: it publishes itself, and asks Discord's bot (its real port) for the copy there.
+    peers.splice(0, peers.length, ...real)
+    const known = new Set(Object.keys(hub.store.getState().roots))
+    await twin.discord.channel(twin.quietChannelId).user(TEST_USER_ID).sendMessage({ content: 'Count the pallets' })
+    const ownThread = await waitFor({ label: 'a thread of the hub side', timeout: 15_000, check: async () => Object.keys(hub.store.getState().roots).find((id) => !known.has(id)) })
+    await waitForFooter({ discord: twin.discord, threadId: ownThread })
+    const own = hub.store.getState().roots[ownThread]!
+    const mirrored = await waitFor({ label: 'its Discord thread', timeout: 15_000, check: async () => threadOf(discord, own) })
+    expect(await hub.features.items.change(onHub, { op: 'put', id: 'pallets', sessionId: own, file: 'crates.md' })).toMatchObject({ id: 'pallets', v: 3 })
+    expect(taken.at(-1)).toMatchObject({ url: `PUT /hub/workspace/${ownThread}/items/pallets`, body: '# Crates: 2' })
+    const copy = await waitFor({ label: 'the copy on Discord', check: async () => (await shown(mirrored, 'pallets'))[0] ?? null })
+    expect(copy).toMatchObject({ content: 'Workspace · pallets · v3', attachments: [{ filename: 'pallets.md' }] })
+
+    expect(await hub.features.items.change(onHub, { op: 'close', id: 'pallets', sessionId: own })).toMatchObject({ id: 'pallets', closed: true })
+    expect(taken.at(-1)).toMatchObject({ url: `DELETE /hub/workspace/${ownThread}/items/pallets` })
+    await waitFor({ label: 'the copy deleted', check: async () => ((await shown(mirrored, 'pallets')).length === 0 ? true : null) })
+  } finally {
+    peers.splice(0, peers.length, ...real)
+    await new Promise((settle) => stand.close(settle))
+    fs.rmSync(peer, { recursive: true, force: true })
+  }
+}, 90_000)
