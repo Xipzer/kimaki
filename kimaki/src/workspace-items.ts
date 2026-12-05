@@ -15,12 +15,15 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { ButtonInteraction } from 'discord.js'
 import { z } from 'zod'
 
 import { oc, readMarker, type Bot } from './bot.ts'
 import { maskSecrets } from './board-mask.ts'
 import { ConfigError } from './errors.ts'
+import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
+import { send } from './prompt.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -147,6 +150,35 @@ async function peerCall(dir: string, body: Record<string, unknown>): Promise<{ o
     return null
   }
 }
+
+// A page asked its agent for something: the person pressed a button the page drew. The hub clicks
+// `ws:<item>:<v>:<action id>` on a message of this bot; what was asked is read from the hub and
+// handed to the session as a turn of that person, shown as one line on every chat of the session.
+export const ITEM_ACTION_PREFIX = 'ws:'
+
+async function press(bot: Bot, interaction: ButtonInteraction) {
+  const [item = '', version = '', action = ''] = interaction.customId.slice(ITEM_ACTION_PREFIX.length).split(':')
+  // Not a thread this bot serves, or not on a hub: leave the press alone.
+  if (!bot.hubGateway || !bot.store.getState().roots[interaction.channelId] || !/^[A-Za-z0-9_-]{1,64}$/.test(action)) return
+  const response = await fetch(`${bot.hubGateway}/hub/workspace/${interaction.channelId}/actions/${action}`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  const asked: unknown = response?.ok ? await response.json().catch(() => null) : null
+  const fields = asked && typeof asked === 'object' && !Array.isArray(asked) ? (asked as Record<string, unknown>) : null
+  const name = fields && typeof fields['name'] === 'string' ? fields['name'] : null
+  // Unanswered: the hub tells the page the action was not taken, so nothing half-happens.
+  if (!fields || !name || fields['item'] !== item || String(fields['v']) !== version) return logger.warn(`action ${action} of item ${item} in thread ${interaction.channelId} could not be read`)
+  await interaction.deferUpdate().catch(() => undefined)
+  const user = fields['user'] && typeof fields['user'] === 'object' ? (fields['user'] as Record<string, unknown>) : {}
+  const data = fields['data'] === null || fields['data'] === undefined ? '' : ` ${JSON.stringify(fields['data'])}`
+  const result = await send(
+    bot,
+    { threadId: interaction.channelId, prompt: `Workspace ${item}: ${name}${data}`, ...(typeof user['id'] === 'string' && { user: [user['id']] }) },
+    { localOnly: true, ...(typeof user['name'] === 'string' && user['name'] && { username: user['name'] }) },
+  )
+  if (result instanceof Error) logger.warn(`action ${name} of item ${item} in thread ${interaction.channelId}`, result)
+  else logger.log(`item ${item} v${version} of thread ${interaction.channelId}: ${name} by ${typeof user['name'] === 'string' ? user['name'] : 'someone'}`)
+}
+
+export const itemActionRoutes: InteractionRoutes = { buttons: { [ITEM_ACTION_PREFIX]: press } }
 
 export function createWorkspaceItems() {
   // The bytes last sent per item, so an unchanged file adds no version. Memory only: after a

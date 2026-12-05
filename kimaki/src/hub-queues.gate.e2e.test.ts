@@ -186,4 +186,17 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   await waitFor({ label: 'the tool page', timeout: 30_000, check: async () => (await items()).find((item) => item.id === 'tool-page') ?? null })
   expect((await items()).find((item) => item.id === 'tool-page')).toMatchObject({ kind: 'html', title: 'From the tool', v: 1 })
   await waitFor({ label: 'the tool answer to the model', timeout: 20_000, check: async () => server.model.requests.some((request) => request.raw.includes('Item tool-page v1 published.')) || null })
+  await waitFor({ label: 'the tool turn ended', timeout: 20_000, check: async () => (await hub.twin.prisma.message.findFirst({ where: { channelId: thread, content: { contains: 'Published it.' } } })) })
+
+  // He presses a button the page drew: the session gets it as his turn, and the thread shows one line for it.
+  // Above the thread's first marker, which is in its name and so in every turn's context.
+  server.model.matchers.push({ ...reply('tool-page: approve', 'Counted two.'), priority: 400 })
+  const pressed = await owner.json(`/client/threads/${thread}/workspace/tool-page/actions`, { method: 'POST', json: { v: 1, name: 'approve', data: { n: 2 } } })
+  expect(pressed).toMatchObject({ result: 'done' })
+  await waitFor({ label: 'the answer to the press', timeout: 30_000, check: async () => (await hub.twin.prisma.message.findFirst({ where: { channelId: thread, content: { contains: 'Counted two.' } } })) })
+  expect(server.model.requests.some((request) => request.raw.includes('Workspace tool-page: approve {\\"n\\":2}'))).toBe(true)
+  const lines = await hub.twin.prisma.message.findMany({ where: { channelId: thread, content: { contains: 'Workspace tool-page: approve' } } })
+  expect(lines.map((line: any) => line.content)).toHaveLength(1)
+  // Named after him, not after the command line the bot used.
+  expect(lines[0].content).toContain('owner')
 }, 120_000)

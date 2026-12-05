@@ -67,6 +67,7 @@ import { asSubtext } from './format-parts.ts'
 import { canUseKimaki, voiceRetryRoutes } from './ingress.ts'
 import { queueActionRoutes } from './hub-queues.ts'
 import { runResumeRoutes } from './run-resume-press.ts'
+import { itemActionRoutes } from './workspace-items.ts'
 import {
   authorOf,
   replyError,
@@ -164,6 +165,7 @@ export function createInteractionRegistry(): InteractionRegistry {
     voiceRetryRoutes,
     queueActionRoutes,
     runResumeRoutes,
+    itemActionRoutes,
     catalogRoutes(),
   ])
 }
