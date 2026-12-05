@@ -20,7 +20,7 @@ import crypto from 'node:crypto'
 import { Events, MessageFlags, type Message } from 'discord.js'
 import * as errore from 'errore'
 
-import {
+import { HUB_TEXT_LIMIT,
   fetchConversation,
   oc,
   parseModel,
@@ -590,7 +590,7 @@ async function remoteSend(bot: Bot, input: SendInput) {
   const named = input.senderSessionId && !input.sourceSessionId
     ? { ...input, sourceSessionId: input.senderSessionId, ...(senderThread && { sourceThreadId: senderThread }), sourceMachine: os.hostname() }
     : input
-  const envelope = remoteEnvelope(named)
+  const envelope = remoteEnvelope(named, bot.hubGateway ? HUB_TEXT_LIMIT : undefined)
   if (envelope instanceof Error) return envelope
   type Result = Error | RemoteResult
   return new Promise<Result>((resolve) => {
