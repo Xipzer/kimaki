@@ -214,6 +214,10 @@ const sessionInput = <T extends z.ZodRawShape>(shape: T) => z.object({ ...sessio
 
 const sessionText = sessionInput({ text: text('text') })
 
+// Uploads the other chat already got although this chat failed to take them (route `upload`).
+const forwardedUploads = new Map<string, number>()
+const FORWARDED_UPLOAD_MS = 15 * 60_000
+
 const cliAuthor = (bot: Bot) => ({ id: bot.discord.user!.id, username: 'CLI' })
 
 // --- Agent UI (`kimaki buttons`, `kimaki upload-request`).
@@ -355,7 +359,16 @@ export const lockRoutes = {
     run: async (bot, { mirrored, ...input }) => {
       const result = await upload(bot, input)
       const sessionId = bot.store.getState().roots[bot.store.getState().sessionThreads[input.id] ?? input.id] ?? (input.id.startsWith('ses_') ? input.id : null)
-      if (!(result instanceof Error) && !mirrored && sessionId) fanOutToPeers(bot, 'upload', { id: sessionId, files: input.files, mirrored: true })
+      if (mirrored || !sessionId || (result instanceof Error && !(result instanceof DiscordError))) return result
+      // Fork: the other chat gets the files also when this one could not take them (its service
+      // unreachable), once: a retry here then does not post them there a second time.
+      const key = `${sessionId}\n${input.files.map((file) => file.path).join('\n')}`
+      const sentAt = forwardedUploads.get(key)
+      forwardedUploads.delete(key)
+      if (sentAt === undefined || Date.now() - sentAt > FORWARDED_UPLOAD_MS) {
+        fanOutToPeers(bot, 'upload', { id: sessionId, files: input.files, mirrored: true })
+        if (result instanceof Error) forwardedUploads.set(key, Date.now())
+      }
       return result
     },
   }),
