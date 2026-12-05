@@ -297,11 +297,14 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
       if (digest === lastSent || now - lastSentAt < REPORT_GAP_MS) return
       const response = await putAccounts(bot, rows)
       if (response instanceof Error || !response.ok) {
-        // A hub from before this route: say it once.
-        if (!missing) logger.warn(`usage report not taken: ${response instanceof Error ? response.message : response.status}`)
+        // A hub from before this route, or one with an older form of it (it answers 400): said once,
+        // then tried again each minute without a word, so reports start by themselves when the hub is updated.
+        if (!missing) logger.warn(`usage report not taken by the hub, trying again each minute: ${response instanceof Error ? response.message : `${response.status} ${(await response.text().catch(() => '')).slice(0, 200)}`}`)
         missing = true
+        lastSentAt = now
         return
       }
+      if (missing) logger.log('usage report taken by the hub again')
       missing = false
       lastSent = digest
       lastSentAt = now
