@@ -35,6 +35,7 @@ import { createWorkspaceItems } from './workspace-items.ts'
 import { createHubQueues } from './hub-queues.ts'
 import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
+import { startAccountUsage } from './account-usage.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
 const HUB_TEXT_LIMIT = 1_000_000
@@ -283,6 +284,9 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   // Before login: gateway-proxy replays missed messages right after READY.
   ingress.register(bot)
   const stopLogins = startLoginKeepalive(bot)
+  // Fork (account-usage.ts): what each login and key has left, for the hub's Usage page.
+  const stopUsage = startAccountUsage(bot)
+  cleanup.defer(async () => stopUsage())
   // Fork (login-keepalive.ts): saved provider logins are renewed in the background.
   cleanup.defer(async () => stopLogins())
   const stopLive = bot.features.live.start(bot)

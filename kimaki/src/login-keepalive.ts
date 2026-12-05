@@ -47,8 +47,14 @@ export function loginAlerts({ logins, alerted, machine }: { logins: readonly Log
   return { posts, alerted: [...next].sort() }
 }
 
+// What the last round found per login (`<integration>/<label>`), by the bot's data folder: the
+// usage report reads it (account-usage.ts).
+const states = new Map<string, Map<string, Login['state']>>()
+export const loginState = (dataDir: string, key: string): Login['state'] | undefined => states.get(dataDir)?.get(key)
+
 export function startLoginKeepalive(bot: Bot, { firstMs = FIRST_MS, everyMs = EVERY_MS, retryMs = RETRY_MS }: { firstMs?: number; everyMs?: number; retryMs?: number } = {}): () => void {
   const known = new Map<string, Login['state']>()
+  states.set(bot.dataDir, known)
   let unavailable = false
   let stopped = false
   // KIMAKI_LOGIN_ALERT_CHANNEL: a project channel of this bot where a dead login is reported, in its
