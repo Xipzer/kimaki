@@ -34,7 +34,7 @@ const logger = createLogger('WORKSPACE')
 const sessionId = z.string().min(1).max(160)
 export const itemInput = z
   .object({
-    op: z.enum(['put', 'show', 'close']),
+    op: z.enum(['put', 'show', 'close', 'site']),
     id: z.string().regex(/^[a-z0-9-]{1,32}$/, 'An item id is 1 to 32 of a-z, 0-9 and -'),
     sessionId: sessionId.optional(),
     threadId: z.string().regex(/^\d{1,20}$/).optional(),
@@ -44,15 +44,20 @@ export const itemInput = z
     file: z.string().min(1).optional(),
     show: z.boolean().optional(),
     bind: z.boolean().optional(),
+    // op site: a web app running on this machine, shown live (Vocorum docs/workspace-items.md "Sites").
+    port: z.number().int().min(1).max(65535).optional(),
+    path: z.string().regex(/^\/[^\s]{0,2000}$/, 'A path starts with /').optional(),
     // From the owning bot to its peer: the version the hub gave, for the other chat's copy.
     v: z.number().int().positive().optional(),
   })
   .strict()
   .refine((x) => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
   .refine((x) => x.op !== 'put' || x.file !== undefined, 'Give the file to publish.')
+  .refine((x) => x.op !== 'site' || x.port !== undefined, 'Give the port the site listens on.')
+  .refine((x) => x.op === 'site' || (x.port === undefined && x.path === undefined), 'port and path go with site.')
   .refine((x) => x.bind === undefined || x.op === 'put', 'bind goes with put.')
 export type ItemInput = z.infer<typeof itemInput>
-export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; bound?: boolean; url?: string }
+export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; bound?: boolean; url?: string; site?: unknown }
 
 // By extension: what the hub takes for each kind (its DOC_TYPES, and text/html for a page).
 const TYPES: Record<string, string> = {
@@ -126,6 +131,38 @@ export async function inspectFile({ absolute, text }: { absolute: string; text: 
 
 type Target = { threadId: string; session: string; directory: string }
 
+// Sites this bot published, `<thread>/<item>` -> the port on this machine: the only ports the relay
+// ever connects to. In the data folder, so a restart keeps them.
+const sitesFile = (bot: Pick<Bot, 'dataDir'>) => path.join(bot.dataDir, 'workspace-sites.json')
+export function publishedSites(bot: Pick<Bot, 'dataDir'>): Record<string, number> {
+  try {
+    const saved: unknown = JSON.parse(fs.readFileSync(sitesFile(bot), 'utf8'))
+    return Object.fromEntries(Object.entries(saved && typeof saved === 'object' ? saved : {}).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && entry[1] > 0 && entry[1] < 65536))
+  } catch {
+    return {}
+  }
+}
+function keepSite(bot: Pick<Bot, 'dataDir'>, key: string, port: number | null) {
+  const sites = publishedSites(bot)
+  if (port === null ? !(key in sites) : sites[key] === port) return
+  if (port === null) delete sites[key]
+  else sites[key] = port
+  const temp = `${sitesFile(bot)}.${process.pid}.tmp`
+  fs.writeFileSync(temp, JSON.stringify(sites), { mode: 0o600 })
+  fs.renameSync(temp, sitesFile(bot))
+}
+// Never a site: OpenCode's port and the lock ports of this bot and its peers.
+export async function reservedPorts(bot: Pick<Bot, 'dataDir' | 'peerDataDirs' | 'opencode'>): Promise<Set<number>> {
+  const ports = new Set<number>()
+  const opencode = bot.opencode.endpoint?.url
+  if (opencode) ports.add(Number(new URL(opencode).port))
+  for (const dir of [bot.dataDir, ...bot.peerDataDirs]) {
+    const port = Number((await fs.promises.readFile(path.join(dir, 'lock-port'), 'utf8').catch(() => '')).trim())
+    if (Number.isInteger(port) && port > 0) ports.add(port)
+  }
+  return ports
+}
+
 // The other chat's copy is waited for this long; it goes on after that.
 const COPY_PATIENCE_MS = 20_000
 const within = <T>(ms: number, work: Promise<T>): Promise<T | null> => {
@@ -155,12 +192,12 @@ async function target(bot: Bot, input: Pick<ItemInput, 'sessionId' | 'threadId' 
   return { threadId, session, directory: info.location.directory }
 }
 
-async function peerCall(dir: string, body: Record<string, unknown>): Promise<{ ok: boolean; data: unknown } | null> {
+async function peerCall(dir: string, body: Record<string, unknown>, route = 'workspace.copy'): Promise<{ ok: boolean; data: unknown } | null> {
   try {
     const read = (name: string) => fs.promises.readFile(path.join(dir, name), 'utf8')
     const [token, port] = await Promise.all([read('lock-token'), read('lock-port')])
     if (!/^\d{1,5}$/.test(port.trim())) return null
-    const response = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/workspace.copy`, {
+    const response = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/${route}`, {
       method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000),
     })
     return { ok: response.ok, data: await response.json().catch(() => null) }
@@ -246,10 +283,31 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       if (!response.ok) return refuse(said ?? `The hub refused the item (${response.status}).`)
       return fields
     }
+    if (input.op === 'site') {
+      const port = input.port!
+      const reserved = await reservedPorts(bot)
+      if (reserved.has(port)) return refuse(`Port ${port} is Kimaki's or OpenCode's own, not a site.`)
+      if (input.title && maskSecrets(input.title) !== input.title) return refuse('The title holds what looks like a secret. Change it and publish again.')
+      const published = await answer(
+        await fetch(url, {
+          method: 'PUT',
+          headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json', 'x-ws-kind': 'site', ...(input.show && { 'x-ws-show': '1' }) },
+          body: JSON.stringify({ port, ...(input.path && { path: input.path }), ...(input.title && { title: input.title }) }),
+          signal: AbortSignal.timeout(30_000),
+        }).catch((error: Error) => error),
+      )
+      if (published instanceof Error) return published
+      // Only a port published here is ever relayed to (workspace-relay.ts).
+      keepSite(bot, key, port)
+      const v = typeof published['v'] === 'number' ? published['v'] : 0
+      logger.log(`published site ${input.id} (port ${port}) to thread ${t.threadId}`)
+      return { id: input.id, v, ...(input.show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }), ...(published['site'] !== undefined && { site: published['site'] }) }
+    }
     if (input.op === 'close') {
       const closed = await answer(await fetch(url, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error))
       if (closed instanceof Error) return closed
       remember(bot, key, null)
+      keepSite(bot, key, null)
       logger.log(`closed item ${input.id} of thread ${t.threadId}`)
       return { id: input.id, closed: true }
     }
@@ -341,6 +399,19 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
         if (before) await thread.messages.delete(before.message).catch((error: unknown) => (gone(error) ? null : Promise.reject(error)))
         if (all.delete(key)) keepPosted(bot)
         return { id: input.id, closed: true }
+      }
+      if (input.op === 'site') {
+        // Discord cannot show it: one line saying where it is, edited in place like a file.
+        const title = input.title ?? before?.title ?? null
+        const digest = `site:${input.port}${input.path ?? '/'}`
+        if (before && before.digest === digest && before.title === title) return { id: input.id, v: before.v, unchanged: true }
+        const v = input.v ?? (before?.v ?? 0) + 1
+        const body = { content: `Workspace · ${title ?? input.id} · live site (port ${input.port}${input.path && input.path !== '/' ? `, ${input.path}` : ''}): open it in Vocorum's Workspace`.slice(0, 2000), allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const }
+        const edited = before ? await thread.messages.edit(before.message, { ...body, attachments: [] }).catch((error: unknown) => (gone(error) ? null : Promise.reject(error))) : null
+        const message = edited ?? (await thread.send(body))
+        all.set(key, { message: message.id, digest, v, title })
+        keepPosted(bot)
+        return { id: input.id, v }
       }
       // Asking him to look is the hub's: Discord has the message already.
       if (input.file === undefined) return { id: input.id, ...(before && { v: before.v }) }
@@ -477,7 +548,7 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     if (bot.hubGateway) {
       const done = await hub(bot, t, input)
       // The other chat's copy: wanted, never what the publish stands on.
-      if (!(done instanceof Error) && (input.op === 'close' || input.file !== undefined)) {
+      if (!(done instanceof Error) && (input.op === 'close' || input.op === 'site' || input.file !== undefined)) {
         await within(COPY_PATIENCE_MS, Promise.all(bot.peerDataDirs.map((dir) => peerCall(dir, { ...rest, sessionId: t.session, ...(done.v && { v: done.v }) }))))
       }
       return done
@@ -511,6 +582,25 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     return here
   }
 
+  // Everything this machine published, all threads (GET /hub/workspace/sites): what an agent finds
+  // after compaction. A bot not on a hub asks its peer that is.
+  async function list(bot: Bot): Promise<Error | { items: unknown[] }> {
+    if (bot.hubGateway) {
+      const response = await fetch(`${bot.hubGateway}/hub/workspace/sites`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error)
+      if (response instanceof Error) return refuse(`The hub did not answer: ${response.message}`)
+      if (response.status === 404) return refuse('This Vocorum hub does not list Workspace items yet: it needs an update.')
+      const body: unknown = await response.json().catch(() => null)
+      const items = body && typeof body === 'object' && Array.isArray((body as { items?: unknown }).items) ? (body as { items: unknown[] }).items : null
+      return response.ok && items ? { items } : refuse(`The hub refused the list (${response.status}).`)
+    }
+    for (const dir of bot.peerDataDirs) {
+      const result = await peerCall(dir, {}, 'workspace.list')
+      const data = result?.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null
+      if (result?.ok && data && Array.isArray(data['items'])) return { items: data['items'] }
+    }
+    return refuse('Workspace items need a Vocorum hub: this Kimaki has none.')
+  }
+
   // Watches again what was bound before the restart.
   function start(bot: Bot): () => void {
     try {
@@ -533,7 +623,7 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     }
   }
 
-  return { change, copy, start }
+  return { change, copy, start, list }
 }
 
 export type WorkspaceItems = ReturnType<typeof createWorkspaceItems>
