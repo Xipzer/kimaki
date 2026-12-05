@@ -186,6 +186,8 @@ export type Effect =
   // Marks the root execution that went idle at `idle` as read in OpenCode, once
   // the lines before it are posted. Bots cannot see Discord read state.
   | { type: 'viewed'; sessionId: string; idle: number }
+  // Fork: the session got a new title; this chat's thread takes the same name (effects.ts).
+  | { type: 'rename'; name: string }
 
 export type Emit = (effect: Effect) => void
 
@@ -512,6 +514,12 @@ function applyRoot(context: Context & { event: V2Event }) {
   // The retry it waited for has happened: whatever follows is the run going on.
   if (draft.waiting && 'created' in event && event.created >= draft.waiting.until && event.type !== 'session.inbox.enqueued') closeWaiting(context)
   switch (event.type) {
+    // Fork: a title set from the other chat of a mirrored session, by `kimaki session title` on
+    // either bot, or by OpenCode itself: every chat's thread follows it. A coordinator channel
+    // keeps its project name.
+    case 'session.renamed':
+      if (event.data.sessionID === draft.sessionId && !draft.coordinator) emit({ type: 'rename', name: event.data.title })
+      return
     case 'session.moved':
       draft.directory = event.data.location.directory
       emit({ type: 'send', text: asSubtext(`Working directory changed to ${event.data.location.directory}`) })

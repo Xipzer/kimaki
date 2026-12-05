@@ -20,6 +20,7 @@ import { promisify } from 'node:util'
 import {
   ComponentType,
   MessageFlags,
+  Routes,
   type APIMessageTopLevelComponent,
   type Client,
   type MessageCreateOptions,
@@ -210,6 +211,18 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
   // After stop(): no more sends or typing, even from effects already queued.
   const lifecycle = { closed: false }
 
+  // Fork: this chat's thread takes the session's new title. Skipped when it has that name already
+  // (the bot that set the title renamed its own thread), which also ends any echo between two chats.
+  async function renameThread(threadId: string, title: string) {
+    const name = title.replace(/\s+/g, ' ').trim().slice(0, 100)
+    const channel = name ? await discord.channels.fetch(threadId).catch(() => null) : null
+    if (!channel?.isThread() || channel.name === name || lifecycle.closed) return
+    // The wait for Discord's rename limit is cut short: the next title change tries again.
+    const renamed = await discord.rest.patch(Routes.channel(threadId), { body: { name }, signal: AbortSignal.timeout(20_000) }).catch((cause: Error) => cause)
+    if (renamed instanceof Error) logger.warn(`thread ${threadId} was not renamed to "${name}"`, renamed)
+    else logger.log(`thread ${threadId} renamed to "${name}" after its session`)
+  }
+
   const thinking = new Map<string, ReturnType<typeof createThinkingLines>>()
   function thinkingLines(threadId: string) {
     const existing = thinking.get(threadId)
@@ -330,6 +343,11 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
     const thread = worker(threadId)
     if (effect.type === 'attachments') {
       effect.settle(await postFiles(threadId, effect.files))
+      return
+    }
+    if (effect.type === 'rename') {
+      // Not awaited: Discord allows two renames of a thread in ten minutes and makes the third wait.
+      void renameThread(threadId, effect.name)
       return
     }
     if (effect.type === 'viewed') {

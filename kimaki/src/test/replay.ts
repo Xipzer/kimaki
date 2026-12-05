@@ -92,6 +92,7 @@ export function effectLines(effects: Effect[]): string[] {
       const footer = formatFooter({ ...effect, branch: 'main', defaultBranch: null, projectDirectory: REPLAY_PROJECT, defaultAgent: 'build' })
       return effect.notify ? footer : `[silent] ${footer}`
     }
+    if (effect.type === 'rename') return `[rename] ${effect.name}`
     return effect.text.replace(/^\n/, '\\n')
   })
 }
