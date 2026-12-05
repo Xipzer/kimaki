@@ -10,6 +10,8 @@
 //                             └ no ──▶ the same call on each peer bot that is (route `workspace.copy`)
 //
 // A file whose bytes did not change is not sent again, so a page that is saved often adds no versions.
+// `bind` keeps an item in step with its file: the bot that owns the session watches the file and
+// publishes it again a while after a save (put with bind:false, or close, stops that).
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -39,12 +41,14 @@ export const itemInput = z
     title: z.string().min(1).optional(),
     file: z.string().min(1).optional(),
     show: z.boolean().optional(),
+    bind: z.boolean().optional(),
   })
   .strict()
   .refine((x) => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
   .refine((x) => x.op !== 'put' || x.file !== undefined, 'Give the file to publish.')
+  .refine((x) => x.bind === undefined || x.op === 'put', 'bind goes with put.')
 export type ItemInput = z.infer<typeof itemInput>
-export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; url?: string }
+export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; bound?: boolean; url?: string }
 
 // By extension: what the hub takes for each kind (its DOC_TYPES, and text/html for a page).
 const TYPES: Record<string, string> = {
@@ -180,7 +184,7 @@ async function press(bot: Bot, interaction: ButtonInteraction) {
 
 export const itemActionRoutes: InteractionRoutes = { buttons: { [ITEM_ACTION_PREFIX]: press } }
 
-export function createWorkspaceItems() {
+export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { delayMs?: number; retryMs?: number } = {}) {
   // The bytes last sent per item, so an unchanged file adds no version. Kept in the bot's data
   // folder (digests only, never the file), so a restart does not make the next save a new version.
   // An item not sent for 90 days is forgotten: its next put is sent again.
@@ -284,11 +288,108 @@ export function createWorkspaceItems() {
     return { id: input.id, v, ...(show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }) }
   }
 
+  // Items bound to their file, by `<thread>/<item>`: kept in the data folder of the bot that owns
+  // the session, so a restart goes on watching.
+  type Bound = { session: string; directory: string; file: string }
+  type Watch = Bound & { watcher?: fs.FSWatcher; timer?: ReturnType<typeof setTimeout>; retry?: ReturnType<typeof setTimeout>; running?: boolean; again?: boolean; failures: number }
+  const bound = new Map<string, Watch>()
+  let closed = false
+  const boundFile = (bot: Pick<Bot, 'dataDir'>) => path.join(bot.dataDir, 'workspace-bound.json')
+  const keepBound = (bot: Pick<Bot, 'dataDir'>) => {
+    try {
+      const temp = `${boundFile(bot)}.${process.pid}.tmp`
+      fs.writeFileSync(temp, JSON.stringify(Object.fromEntries([...bound].map(([key, { session, directory, file }]) => [key, { session, directory, file }]))), { mode: 0o600 })
+      fs.renameSync(temp, boundFile(bot))
+    } catch (error) {
+      logger.warn('could not keep which items are bound', error)
+    }
+  }
+  const disarm = (key: string) => {
+    const watch = bound.get(key)
+    if (!watch) return false
+    watch.watcher?.close()
+    clearTimeout(watch.timer)
+    clearTimeout(watch.retry)
+    return bound.delete(key)
+  }
+  function republish(bot: Bot, key: string, watch: Watch) {
+    // Saves within the delay are one publish; a save during a publish is one more after it.
+    if (watch.timer || closed) return
+    watch.timer = setTimeout(() => {
+      watch.timer = undefined
+      if (bound.get(key) !== watch) return
+      if (watch.running) return void (watch.again = true)
+      watch.running = true
+      const [threadId = '', id = ''] = key.split('/')
+      void (async () => {
+        // The thread has another session now: this binding is over.
+        const root = bot.store.getState().roots[threadId]
+        if (root && root !== watch.session) {
+          if (disarm(key)) keepBound(bot)
+          return
+        }
+        const result = await deliver(bot, { op: 'put', id, threadId, file: watch.file }).catch((error: Error) => error)
+        clearTimeout(watch.retry)
+        if (!(result instanceof Error)) return void (watch.failures = 0)
+        // A save that cannot be published (a secret in it, the file gone, the hub away) leaves the
+        // last version. Tried again a few times, further apart, in case the hub was only away; the next save tries anyway.
+        if (watch.failures === 0) logger.warn(`bound item ${id} of thread ${threadId} was not published: ${result.message.slice(0, 200)}`)
+        if (++watch.failures > 5 || bound.get(key) !== watch || closed) return
+        watch.retry = setTimeout(() => republish(bot, key, watch), retryMs * watch.failures)
+        watch.retry.unref()
+      })().finally(() => {
+        watch.running = false
+        if (watch.again) {
+          watch.again = false
+          republish(bot, key, watch)
+        }
+      })
+    }, delayMs)
+    watch.timer.unref()
+  }
+  function arm(bot: Bot, key: string, entry: Bound) {
+    const before = bound.get(key)
+    if (before && before.session === entry.session && before.directory === entry.directory && before.file === entry.file) return
+    disarm(key)
+    if (closed) return
+    const watch: Watch = { ...entry, failures: 0 }
+    bound.set(key, watch)
+    const absolute = path.resolve(entry.directory, entry.file)
+    try {
+      // The folder, not the file: a save that replaces the file would end a watch on the file itself.
+      watch.watcher = fs.watch(path.dirname(absolute), { persistent: false }, (_event, name) => {
+        if (!name || name === path.basename(absolute)) republish(bot, key, watch)
+      })
+      watch.watcher.on('error', () => logger.warn(`the folder of bound item ${key} can no longer be watched; publish it again to bind it`))
+    } catch {
+      logger.warn(`the folder of bound item ${key} cannot be watched`)
+    }
+  }
+
   // The bot that owns the session. It publishes itself when it is on a hub, else through each
   // peer bot of this machine that is.
   async function change(bot: Bot, input: ItemInput): Promise<Error | ItemReceipt> {
+    const receipt = await deliver(bot, input)
+    if (receipt instanceof Error) return receipt
+    const key = `${receipt.threadId}/${input.id}`
+    if (input.op === 'close' || input.bind === false) {
+      if (disarm(key)) keepBound(bot)
+    } else if (input.bind === true && input.file !== undefined) {
+      arm(bot, key, { session: receipt.session, directory: receipt.directory, file: input.file })
+      keepBound(bot)
+    }
+    const { threadId: _thread, session: _session, directory: _directory, ...rest } = receipt
+    return bound.has(key) ? { ...rest, bound: true } : rest
+  }
+
+  async function deliver(bot: Bot, { bind: _bind, ...input }: ItemInput): Promise<Error | (ItemReceipt & Target)> {
     const t = await target(bot, input, false)
     if (t instanceof Error) return t
+    const done = await publish(bot, t, input)
+    return done instanceof Error ? done : { ...done, ...t }
+  }
+
+  async function publish(bot: Bot, t: Target, input: ItemInput): Promise<Error | ItemReceipt> {
     if (bot.hubGateway) return hub(bot, t, input)
     if (bot.peerDataDirs.length === 0) return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
     let receipt: ItemReceipt | null = null
@@ -306,12 +407,35 @@ export function createWorkspaceItems() {
   // A peer bot on the hub, asked by the bot that owns the session.
   async function copy(bot: Bot, input: ItemInput): Promise<Error | ItemReceipt> {
     if (!bot.hubGateway) return refuse('This Kimaki is not on a Vocorum hub.')
-    const t = await target(bot, input, true)
+    const { bind: _bind, ...rest } = input
+    const t = await target(bot, rest, true)
     if (t instanceof Error) return t
-    return hub(bot, t, input)
+    return hub(bot, t, rest)
   }
 
-  return { change, copy }
+  // Watches again what was bound before the restart.
+  function start(bot: Bot): () => void {
+    try {
+      const saved: unknown = JSON.parse(fs.readFileSync(boundFile(bot), 'utf8'))
+      for (const [key, entry] of saved && typeof saved === 'object' ? Object.entries(saved) : []) {
+        const { session, directory, file } = (entry ?? {}) as Partial<Bound>
+        if (!/^\d{1,20}\/[a-z0-9-]{1,32}$/.test(key) || typeof session !== 'string' || typeof directory !== 'string' || typeof file !== 'string') continue
+        arm(bot, key, { session, directory, file })
+        // A save made while the bot was down.
+        const watch = bound.get(key)
+        if (watch) republish(bot, key, watch)
+      }
+      if (bound.size > 0) logger.log(`${bound.size} bound item(s) watched again`)
+    } catch {
+      // Nothing bound yet.
+    }
+    return () => {
+      closed = true
+      for (const key of [...bound.keys()]) disarm(key)
+    }
+  }
+
+  return { change, copy, start }
 }
 
 export type WorkspaceItems = ReturnType<typeof createWorkspaceItems>

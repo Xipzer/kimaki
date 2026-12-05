@@ -16,16 +16,17 @@ export async function registerWorkspace(ctx: Plugin.Context) {
       'A document is .md .txt .csv .json .pdf .png .jpg .gif .webp, or audio or video.',
       'The file must be inside the session folder or the temp folder. A file or title that holds what looks like a secret is refused whole: remove the secret and publish again.',
       'show:true with put, or op show with only the id for an item already published, asks the person to look; it never opens anything by itself, so use it only when they must look now. op close removes the item.',
+      'bind:true with put keeps the item in step with the file: each later save is published by itself after ten quiet seconds, also after a restart, so do not call put again for it. A save that holds a secret is not published. put with bind:false stops that, and so does close.',
     ].join(' '),
     input: { type: 'object', required: ['op', 'id'], additionalProperties: false, properties: {
-      op: { type: 'string', enum: ['put', 'show', 'close'] }, id: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, kind: { type: 'string', enum: ['html', 'doc'] }, show: { type: 'boolean' },
+      op: { type: 'string', enum: ['put', 'show', 'close'] }, id: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, kind: { type: 'string', enum: ['html', 'doc'] }, show: { type: 'boolean' }, bind: { type: 'boolean' },
     } },
     async execute(value, { sessionID, signal }) {
       const dest = panelAddress(await ctx.session.get({ sessionID }).catch(() => null))
       if (!dest) return { content: 'Use the owning root Kimaki session thread.' }
       if (!value || typeof value !== 'object' || Array.isArray(value)) return { content: 'Pass op, id and, to publish, file.' }
       const args = Object.fromEntries(Object.entries(value)) as Record<string, unknown>
-      if (Object.keys(args).some((key) => !['op', 'id', 'file', 'title', 'kind', 'show'].includes(key))) return { content: 'Unknown field. Use op, id, file, title, kind, show.' }
+      if (Object.keys(args).some((key) => !['op', 'id', 'file', 'title', 'kind', 'show', 'bind'].includes(key))) return { content: 'Unknown field. Use op, id, file, title, kind, show, bind.' }
       const token = await fs.readFile(path.join(dest.dataDir, 'lock-token'), 'utf8').catch(() => null)
       if (!token) return { content: 'The owning Kimaki is unavailable. Retry later.' }
       const res = await fetch(`http://127.0.0.1:${dest.lockPort}/kimaki/workspace`, {
@@ -34,10 +35,10 @@ export async function registerWorkspace(ctx: Plugin.Context) {
         body: JSON.stringify({ ...args, sessionId: sessionID, callerSessionId: sessionID }),
       }).catch(() => null)
       const receipt: unknown = await res?.json().catch(() => null)
-      const body = receipt && typeof receipt === 'object' ? (receipt as { id?: unknown; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; error?: unknown }) : null
+      const body = receipt && typeof receipt === 'object' ? (receipt as { id?: unknown; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; bound?: boolean; error?: unknown }) : null
       if (!res?.ok || !body || typeof body.id !== 'string') return { content: typeof body?.error === 'string' ? body.error : 'Not confirmed. Retry the same call.' }
-      const { v, closed, unchanged, shown } = body
-      const asked = shown ? ' The person was asked to look.' : ''
+      const { v, closed, unchanged, shown, bound } = body
+      const asked = `${shown ? ' The person was asked to look.' : ''}${bound && !closed ? ' It is bound: each save of the file is published by itself.' : ''}`
       return { content: closed ? `Item ${String(args['id'])} closed.` : unchanged || (shown && args['file'] === undefined) ? `Item ${String(args['id'])} is unchanged at v${v}; nothing was sent.${asked}` : `Item ${String(args['id'])} v${v} published.${asked}` }
     },
   }))

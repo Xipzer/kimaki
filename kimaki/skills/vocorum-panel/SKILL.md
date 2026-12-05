@@ -18,9 +18,10 @@ kimaki_workspace({op:"put", id:"deploy-dash", file:"out/dash.html", title:"Deplo
 - `id` is yours and stable (1-32 of `a-z 0-9 -`): publishing under the same id again makes its next version. A file that did not change is not sent again, so publish after every edit without counting.
 - The file must be inside the session folder or the temp folder.
 - `show:true` with a `put`, or `kimaki_workspace({op:"show", id:"deploy-dash"})` for an item already there, asks the person to look. It marks the Workspace button and never opens anything, so keep it for when they must look now: a decision, or the finished result they asked for.
+- `bind:true` with a `put` keeps the item in step with its file: every later save is published by itself after ten quiet seconds, also after a restart. Use it for a page you keep rewriting while you work (a status page, a running report), and do not call `put` again for it. A save that holds a secret is not published; the last version stays. `put` with `bind:false` stops it.
 - `kimaki_workspace({op:"close", id:"deploy-dash"})` removes the item.
 - A file or title that holds what looks like a key, token or password is refused whole. Remove the secret (show a masked form) and publish again.
-- From a shell: `kimaki workspace put|show|close <id> [file] [--title <t>] [--show]`. Pass `--session` only outside the owning agent shell.
+- From a shell: `kimaki workspace put|show|close <id> [file] [--title <t>] [--show] [--bind|--unbind]`. Pass `--session` only outside the owning agent shell.
 
 ## Writing a page
 
