@@ -176,7 +176,7 @@ test('/new-session opens a thread and accepts its first message while OpenCode i
   `)
   expect(thread.name).toBe('Kimaki session')
   expect(server.model.requests.find(({ latestUserText }) => latestUserText.includes('Go empty-marker'))?.raw)
-    .toContain('On your first task in a new Discord thread, use `kimaki session title` before starting the work.')
+    .toContain('On your first task in a new Discord thread, name it once with `kimaki session title` before starting the work.')
 })
 
 test('/resume binds an existing session to a new thread and moves the binding', async () => {
