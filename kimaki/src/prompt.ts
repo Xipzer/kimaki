@@ -150,11 +150,21 @@ export async function prompt(
 // Those go to the model as local paths instead.
 const OPENCODE_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const INLINE_MEDIA_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf'])
+// Fork: files the model never sees (video, audio, archives, binaries) are not attached at all:
+// OpenCode drops them, yet carries them base64 in its events, and an event over 16 MB ends every
+// client's event stream (a 12.7 MB phone recording did, 5 Dec 2026). They go as local paths.
+const PATH_ONLY_EXTENSIONS = new Set([
+  '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.mp3', '.m4a', '.wav', '.ogg', '.oga', '.opus', '.flac', '.aac', '.caf',
+  '.zip', '.gz', '.tgz', '.xz', '.bz2', '.7z', '.rar', '.tar', '.dmg', '.iso', '.exe', '.bin', '.heic', '.heif', '.psd', '.sqlite', '.db',
+])
+// What one prompt carries attached, all files together: under the event limit once base64 (4/3).
+const OPENCODE_MAX_PROMPT_BYTES = 10 * 1024 * 1024
 
 // `attachments` keeps every file in the user's order, so "the second image" resolves.
 async function splitPromptFiles(files: readonly PromptFile[], keepSource = false) {
   const attached: Array<{ uri: string; name: string }> = []
   const attachments: PromptAttachment[] = []
+  let carried = 0
   for (const file of files) {
     if (file.missing) {
       attachments.push({ name: file.name, path: '', inline: false, missing: true })
@@ -162,8 +172,12 @@ async function splitPromptFiles(files: readonly PromptFile[], keepSource = false
     }
     const local = promptFilePath(file)
     const stat = await fs.promises.stat(local).catch(() => null)
-    const tooBig = stat !== null && stat.size > OPENCODE_MAX_ATTACHMENT_BYTES
-    if (!tooBig) attached.push({ uri: file.uri, name: file.name })
+    const size = stat?.size ?? 0
+    const tooBig = size > OPENCODE_MAX_ATTACHMENT_BYTES || PATH_ONLY_EXTENSIONS.has(path.extname(file.name).toLowerCase()) || carried + size > OPENCODE_MAX_PROMPT_BYTES
+    if (!tooBig) {
+      attached.push({ uri: file.uri, name: file.name })
+      carried += size
+    }
     // Text files count as not inline: the extension cannot tell text from binary.
     attachments.push({ name: file.name, path: local, inline: !tooBig && INLINE_MEDIA_EXTENSIONS.has(path.extname(file.name).toLowerCase()), ...(keepSource && file.source) })
   }
