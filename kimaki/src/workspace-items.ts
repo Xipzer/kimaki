@@ -1,0 +1,236 @@
+// Fork: Workspace items (Vocorum docs/workspace-items.md): what an agent puts beside its thread for
+// the person to open: a page it wrote (`html`) or a document (`doc`). Many items per thread, each
+// with a stable id; a new file under the same id is its next version.
+//
+//   kimaki_workspace / `kimaki workspace put|show|close`
+//     ─▶ lock route `workspace` of the bot that owns the session
+//     ─▶ the file is checked here first: a regular file inside the session's folder or the temp
+//        folder, and no secret in its text (the hub's own rule, so no chat ever gets a refused file)
+//     ─▶ this bot is on a hub ─ yes ─▶ PUT /hub/workspace/:thread/items/:id   (DELETE to close)
+//                             └ no ──▶ the same call on each peer bot that is (route `workspace.copy`)
+//
+// A file whose bytes did not change is not sent again, so a page that is saved often adds no versions.
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { z } from 'zod'
+
+import { oc, readMarker, type Bot } from './bot.ts'
+import { maskSecrets } from './board-mask.ts'
+import { ConfigError } from './errors.ts'
+import { createLogger } from './logger.ts'
+
+const logger = createLogger('WORKSPACE')
+
+const sessionId = z.string().min(1).max(160)
+export const itemInput = z
+  .object({
+    op: z.enum(['put', 'show', 'close']),
+    id: z.string().regex(/^[a-z0-9-]{1,32}$/, 'An item id is 1 to 32 of a-z, 0-9 and -'),
+    sessionId: sessionId.optional(),
+    threadId: z.string().regex(/^\d{1,20}$/).optional(),
+    callerSessionId: sessionId.optional(),
+    kind: z.enum(['html', 'doc']).optional(),
+    title: z.string().min(1).optional(),
+    file: z.string().min(1).optional(),
+    show: z.boolean().optional(),
+  })
+  .strict()
+  .refine((x) => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
+  .refine((x) => x.op === 'close' || x.file !== undefined, 'Give the file to publish.')
+export type ItemInput = z.infer<typeof itemInput>
+export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; url?: string }
+
+// By extension: what the hub takes for each kind (its DOC_TYPES, and text/html for a page).
+const TYPES: Record<string, string> = {
+  '.html': 'text/html', '.htm': 'text/html',
+  '.md': 'text/markdown', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json', '.pdf': 'application/pdf',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+}
+// Text is read for pasted secrets, as the hub does.
+const TEXT = /^(text\/|application\/json$)/
+const SCAN_PIECE = 4 * 1024 * 1024
+const SCAN_OVERLAP = 4096
+
+const refuse = (reason: string) => new ConfigError({ reason })
+
+// The file an agent named: a regular file whose real place is inside the session's folder or the
+// temp folder (so a link cannot lead out of them), with no hidden part in its path (those hold
+// credentials more often than pages).
+export async function resolveItemFile({ directory, file }: { directory: string; file: string }): Promise<ConfigError | { absolute: string; type: string; size: number }> {
+  const type = TYPES[path.extname(file).toLowerCase()]
+  if (!type) return refuse(`A Workspace item is one of: ${Object.keys(TYPES).join(' ')}`)
+  const failed = () => refuse('Cannot publish this file. Use a regular file inside the session folder or the temp folder, with no hidden folder in its path.')
+  try {
+    const absolute = await fs.promises.realpath(path.resolve(directory, file))
+    const roots = await Promise.all([directory, os.tmpdir()].map((root) => fs.promises.realpath(root).catch(() => null)))
+    const root = roots.find((candidate) => candidate && candidate !== path.parse(candidate).root && absolute.startsWith(candidate + path.sep))
+    if (!root || path.relative(root, absolute).split(path.sep).some((part) => part.startsWith('.'))) return failed()
+    const handle = await fs.promises.open(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile()) return failed()
+      if (stat.size === 0) return refuse('The file is empty.')
+      return { absolute, type, size: stat.size }
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return failed()
+  }
+}
+
+// The digest of the file, and whether its text holds what looks like a secret. Read in pieces
+// that overlap, so a secret across a boundary is still seen whole.
+export async function inspectFile({ absolute, text }: { absolute: string; text: boolean }): Promise<{ digest: string; secret: boolean }> {
+  const hash = crypto.createHash('sha256')
+  const handle = await fs.promises.open(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+  try {
+    const piece = Buffer.alloc(SCAN_PIECE)
+    let position = 0
+    let hashed = 0
+    let secret = false
+    for (;;) {
+      const { bytesRead } = await handle.read(piece, 0, piece.length, position)
+      if (bytesRead === 0) break
+      // Bytes of the overlap were hashed with the piece before.
+      hash.update(piece.subarray(hashed - position, bytesRead))
+      hashed = position + bytesRead
+      if (text && !secret) {
+        const part = piece.subarray(0, bytesRead).toString('utf8')
+        secret = maskSecrets(part) !== part
+      }
+      if (bytesRead < piece.length) break
+      position += bytesRead - SCAN_OVERLAP
+    }
+    return { digest: hash.digest('hex'), secret }
+  } finally {
+    await handle.close()
+  }
+}
+
+type Target = { threadId: string; session: string; directory: string }
+
+// The root session thread the item belongs to. `replica`: this bot shows a session another bot of
+// this machine owns (the other chat of a mirrored session).
+async function target(bot: Bot, input: Pick<ItemInput, 'sessionId' | 'threadId' | 'callerSessionId'>, replica: boolean): Promise<Target | Error> {
+  const { roots, sessionThreads } = bot.store.getState()
+  const threadId = input.threadId ?? sessionThreads[input.sessionId ?? '']
+  const session = threadId && roots[threadId]
+  if (!session || !threadId || (input.sessionId && input.sessionId !== session) || (input.callerSessionId && input.callerSessionId !== session)) {
+    return refuse('A Workspace item belongs to the root session of its own thread.')
+  }
+  const info = await oc(bot, 'session.get', (client) => client.session.get({ sessionID: session }))
+  if (info instanceof Error) return info
+  const marker = readMarker(info.metadata)
+  if (info.parentID || !marker?.dataDir || !path.isAbsolute(marker.dataDir)) return refuse('No owning Kimaki session thread for this item.')
+  const owner = path.resolve(marker.dataDir)
+  const mine = owner === path.resolve(bot.dataDir)
+  if (replica ? mine || !bot.peerDataDirs.includes(owner) : !mine) return refuse('Use the Kimaki that owns this session to publish its Workspace items.')
+  return { threadId, session, directory: info.location.directory }
+}
+
+async function peerCall(dir: string, body: Record<string, unknown>): Promise<{ ok: boolean; data: unknown } | null> {
+  try {
+    const read = (name: string) => fs.promises.readFile(path.join(dir, name), 'utf8')
+    const [token, port] = await Promise.all([read('lock-token'), read('lock-port')])
+    if (!/^\d{1,5}$/.test(port.trim())) return null
+    const response = await fetch(`http://127.0.0.1:${Number(port)}/kimaki/workspace.copy`, {
+      method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000),
+    })
+    return { ok: response.ok, data: await response.json().catch(() => null) }
+  } catch {
+    return null
+  }
+}
+
+export function createWorkspaceItems() {
+  // The bytes last sent per item, so an unchanged file adds no version. Memory only: after a
+  // restart the first put of an item is sent again.
+  const sent = new Map<string, { digest: string; v: number; title: string | null }>()
+
+  async function hub(bot: Bot, t: Target, input: ItemInput): Promise<Error | ItemReceipt> {
+    const url = `${bot.hubGateway}/hub/workspace/${t.threadId}/items/${input.id}`
+    const key = `${t.threadId}/${input.id}`
+    const answer = async (response: Response | Error): Promise<Error | Record<string, unknown>> => {
+      if (response instanceof Error) return refuse(`The hub did not answer: ${response.message}`)
+      const body: unknown = await response.json().catch(() => null)
+      const fields = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+      if (!response.ok) return refuse(typeof fields['message'] === 'string' ? fields['message'] : typeof fields['error'] === 'string' ? fields['error'] : `The hub refused the item (${response.status}).`)
+      return fields
+    }
+    if (input.op === 'close') {
+      const closed = await answer(await fetch(url, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error))
+      if (closed instanceof Error) return closed
+      sent.delete(key)
+      logger.log(`closed item ${input.id} of thread ${t.threadId}`)
+      return { id: input.id, closed: true }
+    }
+    const file = await resolveItemFile({ directory: t.directory, file: input.file! })
+    if (file instanceof Error) return file
+    const kind = file.type === 'text/html' ? 'html' : 'doc'
+    if (input.kind && input.kind !== kind) return refuse(kind === 'html' ? 'An .html file is a page: publish it as kind html.' : 'Kind html needs one self-contained .html file.')
+    if (input.title && maskSecrets(input.title) !== input.title) return refuse('The title holds what looks like a secret. Change it and publish again.')
+    const { digest, secret } = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
+    // Refused whole, never masked: a page must not silently differ from what was written.
+    if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
+    const before = sent.get(key)
+    const show = input.show === true || input.op === 'show'
+    if (before && before.digest === digest && (input.title ?? before.title) === before.title && !show) return { id: input.id, v: before.v, unchanged: true }
+    const published = await answer(
+      await fetch(url, {
+        method: 'PUT',
+        headers: {
+          authorization: `Bot ${bot.token}`,
+          'content-type': file.type,
+          'x-ws-kind': kind,
+          ...(input.title && { 'x-ws-title': encodeURIComponent(input.title) }),
+          ...(show && { 'x-ws-show': '1' }),
+        },
+        // Read from disk as it is sent: an item has no size limit.
+        body: await fs.openAsBlob(file.absolute),
+        signal: AbortSignal.timeout(10 * 60_000),
+      }).catch((error: Error) => error),
+    )
+    if (published instanceof Error) return published
+    const v = typeof published['v'] === 'number' ? published['v'] : 0
+    sent.set(key, { digest, v, title: input.title ?? before?.title ?? null })
+    logger.log(`published item ${input.id} v${v} (${kind}, ${file.size} bytes) to thread ${t.threadId}`)
+    return { id: input.id, v, ...(typeof published['url'] === 'string' && { url: published['url'] }) }
+  }
+
+  // The bot that owns the session. It publishes itself when it is on a hub, else through each
+  // peer bot of this machine that is.
+  async function change(bot: Bot, input: ItemInput): Promise<Error | ItemReceipt> {
+    const t = await target(bot, input, false)
+    if (t instanceof Error) return t
+    if (bot.hubGateway) return hub(bot, t, input)
+    if (bot.peerDataDirs.length === 0) return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
+    let receipt: ItemReceipt | null = null
+    let failure = 'The Kimaki on the hub is unavailable. Retry later.'
+    for (const dir of bot.peerDataDirs) {
+      const { sessionId: _session, threadId: _thread, callerSessionId: _caller, ...rest } = input
+      const result = await peerCall(dir, { ...rest, sessionId: t.session })
+      const data = result?.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null
+      if (result?.ok && data && typeof data['id'] === 'string') receipt = data as ItemReceipt
+      else if (data && typeof data['error'] === 'string') failure = data['error']
+    }
+    return receipt ?? refuse(failure)
+  }
+
+  // A peer bot on the hub, asked by the bot that owns the session.
+  async function copy(bot: Bot, input: ItemInput): Promise<Error | ItemReceipt> {
+    if (!bot.hubGateway) return refuse('This Kimaki is not on a Vocorum hub.')
+    const t = await target(bot, input, true)
+    if (t instanceof Error) return t
+    return hub(bot, t, input)
+  }
+
+  return { change, copy }
+}
+
+export type WorkspaceItems = ReturnType<typeof createWorkspaceItems>
