@@ -142,6 +142,9 @@ test('image and text attachments reach the model as files', async () => {
   const user = messages.data.find((message) => message.type === 'user')
   expect(JSON.stringify(user)).toContain('image/png')
   expect(JSON.stringify(user)).toContain('notes.txt')
+  // Fork: a binary the model cannot read is not carried at all (OpenCode would put it base64 in its events): only its path.
+  expect(JSON.stringify(user)).not.toContain('UEsDBAAA')
+  expect(JSON.stringify(user?.type === 'user' ? user.files ?? [] : []).includes('archive.zip')).toBe(false)
   // OpenCode drops binary files: the model gets their local paths from metadata, the stored text stays clean.
   expect(user?.type === 'user' && user.text).toBe('What is this image-marker')
   const discord = user?.type === 'user' ? user.metadata?.['discord'] : null

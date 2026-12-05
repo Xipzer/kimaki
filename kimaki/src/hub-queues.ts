@@ -189,7 +189,29 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     logger.log(`hub queues: hello accepted, ${reports.length} thread(s) reported`)
   }
 
+  // Events lost while the stream to OpenCode was down (one too large for it ends it, 16 MB): a
+  // message sent with a choice, or one listed as waiting, may have been taken meanwhile. Each one
+  // with no outcome is looked up in its session: found there, it was delivered.
+  async function recheck() {
+    const b = bot
+    if (!b || !on) return
+    const waiting = new Map<string, string>(chosen)
+    for (const [threadId, report] of sent) for (const item of report.items.values()) if (item.messageId) waiting.set(item.messageId, threadId)
+    const { roots, threads } = b.store.getState()
+    for (const [messageId, threadId] of waiting) {
+      const id = `m${messageId}`
+      const sessionID = roots[threadId]
+      if (!sessionID || outcomes.has(id) || queuedItems(threads[threadId] ?? { inbox: [] }).some((item) => item.messageId === messageId)) continue
+      const found = await oc(b, 'session.message.get', (client) => client.session.message.get({ sessionID, messageID: `msg_discord_${messageId}` }))
+      if (found instanceof Error) continue
+      bounded(outcomes, id, { outcome: 'delivered', thread: threadId })
+      logger.log(`message ${messageId} in thread ${threadId} was delivered while the stream to OpenCode was down`)
+      changed(threadId)
+    }
+  }
+
   function observe(event: V2Event) {
+    if (event.type === 'server.connected') return void recheck().catch((error: Error) => logger.warn('queue recheck after a reconnect', error))
     if (event.type !== 'session.inbox.delivered' && event.type !== 'session.inbox.cancelled' && event.type !== 'session.inbox.delivery.changed') return
     if (event.type === 'session.inbox.delivery.changed' && event.data.delivery !== 'steer') return
     const thread = bot?.store.getState().sessionThreads[event.data.sessionID] ?? null
