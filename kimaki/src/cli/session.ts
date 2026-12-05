@@ -230,6 +230,14 @@ export function registerSessionActionCommands(cli: Goke) {
         return action({ route: 'queue.remove', dataDir: options.dataDir, input: { ...target, inboxId: value } })
       })
   }
+  cli.command('session queue merge', 'Fold the queued messages into one prompt (each with sender and time); --auto on|off keeps doing it in this thread')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('-s, --session <id>', SESSION_HELP)
+    .option('--auto <on|off>', 'Also merge by itself whenever two or more messages wait (on), or stop that (off)')
+    .action(async (options) => {
+      if (options.auto !== undefined && options.auto !== 'on' && options.auto !== 'off') fail(new Error('--auto is on or off.'))
+      return action({ route: 'queue.merge', dataDir: options.dataDir, input: { ...targetOrEnv(options.session), ...(options.auto !== undefined && { auto: options.auto === 'on' }) } })
+    })
   for (const name of ['list', 'clear'] as const) {
     cli.command(`session queue ${name}`, `${name} native queued prompts`)
       .option('--data-dir <path>', DATA_DIR_HELP)

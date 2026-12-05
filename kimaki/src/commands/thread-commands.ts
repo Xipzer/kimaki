@@ -166,6 +166,17 @@ async function clearQueueCommand(bot: Bot, interaction: ChatInputCommandInteract
   await interaction.editReply({ content: formatCleared({ status, texts: result.cleared }), allowedMentions: { parse: [] } })
 }
 
+async function mergeQueueCommand(bot: Bot, interaction: ChatInputCommandInteraction, { conversation }: SessionTarget) {
+  await interaction.deferReply()
+  const auto = interaction.options.getBoolean('auto')
+  if (auto !== null) bot.features.queueMerge.setAuto(bot, conversation.id, auto)
+  const result = auto === false ? { merged: 0 } : await bot.features.queueMerge.merge(bot, conversation.id)
+  if (result instanceof Error) return replyError(interaction, result)
+  const done = result.merged > 1 ? `Merged ${result.merged} queued messages into one.` : 'Fewer than two messages are queued: nothing to merge.'
+  const setting = auto === null ? '' : auto ? ' From now on this thread merges them by itself.' : ' This thread no longer merges them by itself.'
+  await interaction.editReply({ content: asSubtext(`${auto === false ? '' : done}${setting}`.trim()), allowedMentions: { parse: [] } })
+}
+
 async function btwCommand(bot: Bot, interaction: ChatInputCommandInteraction, { conversation }: SessionTarget) {
   const text = interaction.options.getString('prompt', true).trim()
   const agent = interaction.options.getString('agent')?.trim() || undefined
@@ -372,6 +383,13 @@ export const threadRoutes: InteractionRoutes = {
         .setDescription('Remove queued messages')
         .addIntegerOption((option) => option.setName('position').setDescription('Only this position (1 = next)').setMinValue(1)),
       run: inThread(clearQueueCommand),
+    },
+    'merge-queue': {
+      definition: new SlashCommandBuilder()
+        .setName('merge-queue')
+        .setDescription('Fold the queued messages into one, answered in one turn')
+        .addBooleanOption((option) => option.setName('auto').setDescription('Keep doing it in this thread whenever two or more wait (false stops it)')),
+      run: inThread(mergeQueueCommand),
     },
     'queue-command': {
       definition: new SlashCommandBuilder()

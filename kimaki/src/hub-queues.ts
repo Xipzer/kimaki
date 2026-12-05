@@ -62,6 +62,8 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   const outcomes = new Map<string, { outcome: 'delivered' | 'removed'; thread: string | null }>()
   // Messages sent with a delivery choice, by thread: a "left" may name one never listed.
   const chosen = new Map<string, string>()
+  // Items being folded into a merged prompt (queue-merge.ts).
+  const merging = new Set<string>()
   const forks = new Map<string, Map<string, QueueItem>>()
   const undelivered = new Map<string, Map<string, QueueItem & { messageId: string }>>()
   // Threads whose inbox is being reordered: their next report waits for the move to end.
@@ -216,8 +218,9 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     if (event.type === 'session.inbox.delivery.changed' && event.data.delivery !== 'steer') return
     const thread = bot?.store.getState().sessionThreads[event.data.sessionID] ?? null
     const id = itemIdOf(event.data.inboxID)
-    // A cancel during a move or an edit is followed by the same id enqueued again.
-    bounded(outcomes, id, { outcome: event.type === 'session.inbox.cancelled' ? 'removed' : 'delivered', thread })
+    // A cancel during a move or an edit is followed by the same id enqueued again. One folded into a
+    // merged prompt runs with it: for the hub it was delivered, not removed.
+    bounded(outcomes, id, { outcome: event.type === 'session.inbox.cancelled' && !merging.has(id) ? 'removed' : 'delivered', thread })
     if (thread) changed(thread)
   }
 
@@ -261,6 +264,16 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   async function act(b: Bot, interaction: ButtonInteraction) {
     const [action = '', id = ''] = interaction.customId.slice(QUEUE_ACTION_PREFIX.length).split(/:(.*)/s)
     const threadId = interaction.channelId
+    // queue:merge:all (merge now), queue:merge:auto-on / auto-off (the thread's setting, then merge when on).
+    if (action === 'merge') {
+      if (!b.store.getState().roots[threadId]) return
+      await answer(interaction)
+      if (id === 'auto-on' || id === 'auto-off') b.features.queueMerge.setAuto(b, threadId, id === 'auto-on')
+      if (id === 'auto-off') return changed(threadId)
+      const merged = await b.features.queueMerge.merge(b, threadId)
+      if (merged instanceof Error) logger.warn(`merge queue in ${threadId}`, merged)
+      return changed(threadId)
+    }
     if (!b.store.getState().roots[threadId] && !undelivered.get(threadId)?.has(id)) return
     const view = b.store.getState().threads[threadId]
     const queued = view ? queuedItems(view).find((p) => itemIdOf(p.inboxID) === id) : undefined
@@ -325,6 +338,10 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
         for (const t of timers.values()) clearTimeout(t)
         timers.clear()
       }
+    },
+    merging(ids: readonly string[]) {
+      for (const inboxID of ids) merging.add(itemIdOf(inboxID))
+      if (merging.size > KEEP) merging.delete(merging.values().next().value!)
     },
     // A message sent with a choice: its outcome is reported even if it was never listed.
     chose(threadId: string, messageId: string) {

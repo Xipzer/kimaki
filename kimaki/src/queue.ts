@@ -271,6 +271,12 @@ export function cancelQueued(slice: Slice & { inboxID: string }) {
   if (item) closeAck(slice, item, 'Removed from queue')
 }
 
+// Fork (idea 1): folded into one merged prompt (mergeQueue in prompt.ts) before OpenCode cancels it.
+export function mergedQueued(slice: Slice & { inboxID: string }) {
+  const item = takeQueued(slice, slice.inboxID)
+  if (item) closeAck(slice, item, 'Merged into one queued message')
+}
+
 // Promoted to steer: it leaves the queue and runs at the next step, without an echo.
 export function promoteQueued(slice: Slice & { inboxID: string }) {
   const item = slice.draft.inbox.find((candidate) => candidate.inboxID === slice.inboxID)
