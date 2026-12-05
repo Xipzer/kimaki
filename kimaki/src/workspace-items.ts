@@ -181,9 +181,39 @@ async function press(bot: Bot, interaction: ButtonInteraction) {
 export const itemActionRoutes: InteractionRoutes = { buttons: { [ITEM_ACTION_PREFIX]: press } }
 
 export function createWorkspaceItems() {
-  // The bytes last sent per item, so an unchanged file adds no version. Memory only: after a
-  // restart the first put of an item is sent again.
-  const sent = new Map<string, { digest: string; v: number; title: string | null }>()
+  // The bytes last sent per item, so an unchanged file adds no version. Kept in the bot's data
+  // folder (digests only, never the file), so a restart does not make the next save a new version.
+  // An item not sent for 90 days is forgotten: its next put is sent again.
+  type Sent = { digest: string; v: number; title: string | null; at: number }
+  let sent: Map<string, Sent> | null = null
+  const sentFile = (bot: Pick<Bot, 'dataDir'>) => path.join(bot.dataDir, 'workspace-sent.json')
+  const remembered = (bot: Pick<Bot, 'dataDir'>): Map<string, Sent> => {
+    if (sent) return sent
+    sent = new Map()
+    try {
+      const saved: unknown = JSON.parse(fs.readFileSync(sentFile(bot), 'utf8'))
+      const oldest = Date.now() - 90 * 86_400_000
+      for (const [key, entry] of saved && typeof saved === 'object' ? Object.entries(saved) : []) {
+        const { digest, v, title, at } = (entry ?? {}) as Partial<Sent>
+        if (typeof digest === 'string' && typeof v === 'number' && typeof at === 'number' && at > oldest) sent.set(key, { digest, v, title: typeof title === 'string' ? title : null, at })
+      }
+    } catch {
+      // No file yet, or one cut short: start empty.
+    }
+    return sent
+  }
+  const remember = (bot: Pick<Bot, 'dataDir'>, key: string, entry: Sent | null) => {
+    const all = remembered(bot)
+    if (entry) all.set(key, entry)
+    else if (!all.delete(key)) return
+    try {
+      const temp = `${sentFile(bot)}.${process.pid}.tmp`
+      fs.writeFileSync(temp, JSON.stringify(Object.fromEntries(all)), { mode: 0o600 })
+      fs.renameSync(temp, sentFile(bot))
+    } catch (error) {
+      logger.warn('could not keep what was sent', error)
+    }
+  }
 
   async function hub(bot: Bot, t: Target, input: ItemInput): Promise<Error | ItemReceipt> {
     const url = `${bot.hubGateway}/hub/workspace/${t.threadId}/items/${input.id}`
@@ -201,13 +231,16 @@ export function createWorkspaceItems() {
     if (input.op === 'close') {
       const closed = await answer(await fetch(url, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error))
       if (closed instanceof Error) return closed
-      sent.delete(key)
+      remember(bot, key, null)
       logger.log(`closed item ${input.id} of thread ${t.threadId}`)
       return { id: input.id, closed: true }
     }
     // Asking him to look at what is already there: no new version.
     const look = async (): Promise<Error | ItemReceipt> => {
-      const shown = await answer(await fetch(`${url}/show`, { method: 'POST', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error))
+      const response = await fetch(`${url}/show`, { method: 'POST', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error)
+      // The hub does not have it (any more): what was remembered of it is wrong.
+      if (!(response instanceof Error) && response.status === 404) remember(bot, key, null)
+      const shown = await answer(response)
       if (shown instanceof Error) return shown
       logger.log(`asked the reader to look at item ${input.id} of thread ${t.threadId}`)
       return { id: input.id, ...(typeof shown['v'] === 'number' && { v: shown['v'] }), shown: true }
@@ -221,7 +254,7 @@ export function createWorkspaceItems() {
     const { digest, secret } = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
     // Refused whole, never masked: a page must not silently differ from what was written.
     if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
-    const before = sent.get(key)
+    const before = remembered(bot).get(key)
     const show = input.show === true || input.op === 'show'
     if (before && before.digest === digest && (input.title ?? before.title) === before.title) {
       if (!show) return { id: input.id, v: before.v, unchanged: true }
@@ -246,7 +279,7 @@ export function createWorkspaceItems() {
     )
     if (published instanceof Error) return published
     const v = typeof published['v'] === 'number' ? published['v'] : 0
-    sent.set(key, { digest, v, title: input.title ?? before?.title ?? null })
+    remember(bot, key, { digest, v, title: input.title ?? before?.title ?? null, at: Date.now() })
     logger.log(`published item ${input.id} v${v} (${kind}, ${file.size} bytes) to thread ${t.threadId}`)
     return { id: input.id, v, ...(show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }) }
   }
