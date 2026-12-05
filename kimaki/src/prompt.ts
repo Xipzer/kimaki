@@ -622,7 +622,7 @@ async function remoteSend(bot: Bot, input: SendInput) {
 export async function send(
   bot: Bot,
   input: SendInput,
-  { localOnly = false, task, shownIn, clicked }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string; clicked?: boolean } = {},
+  { localOnly = false, task, shownIn, clicked, username }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string; clicked?: boolean; username?: string } = {},
 ) {
   const reserved = reservedBoardFile(input.files)
   if (reserved) return reserved
@@ -634,7 +634,8 @@ export async function send(
     return new ConfigError({ reason: '--permission applies only to new sessions. Start a new session without --thread, --session, or --notify-only' })
   }
   const userIds = (input.user ?? []).map((user) => user.replace(/[<@!>]/g, ''))
-  const author = { id: userIds[0] ?? bot.discord.user!.id, username: task ? `routine #${task.id}` : 'CLI' }
+  // Fork: `username` names the person a prompt acts for when it has no message of theirs (a press on a Workspace page).
+  const author = { id: userIds[0] ?? bot.discord.user!.id, username: task ? `routine #${task.id}` : (username ?? 'CLI') }
   // Every --user joins the thread; startSession adds them to a new session itself.
   // Not awaited: the prompt does not wait for Discord round trips.
   const addMembers = (thread: Conversation, ids: readonly string[]) => {
