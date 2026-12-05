@@ -42,9 +42,9 @@ export const itemInput = z
   })
   .strict()
   .refine((x) => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
-  .refine((x) => x.op === 'close' || x.file !== undefined, 'Give the file to publish.')
+  .refine((x) => x.op !== 'put' || x.file !== undefined, 'Give the file to publish.')
 export type ItemInput = z.infer<typeof itemInput>
-export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; url?: string }
+export type ItemReceipt = { id: string; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; url?: string }
 
 // By extension: what the hub takes for each kind (its DOC_TYPES, and text/html for a page).
 const TYPES: Record<string, string> = {
@@ -205,7 +205,15 @@ export function createWorkspaceItems() {
       logger.log(`closed item ${input.id} of thread ${t.threadId}`)
       return { id: input.id, closed: true }
     }
-    const file = await resolveItemFile({ directory: t.directory, file: input.file! })
+    // Asking him to look at what is already there: no new version.
+    const look = async (): Promise<Error | ItemReceipt> => {
+      const shown = await answer(await fetch(`${url}/show`, { method: 'POST', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch((error: Error) => error))
+      if (shown instanceof Error) return shown
+      logger.log(`asked the reader to look at item ${input.id} of thread ${t.threadId}`)
+      return { id: input.id, ...(typeof shown['v'] === 'number' && { v: shown['v'] }), shown: true }
+    }
+    if (input.file === undefined) return look()
+    const file = await resolveItemFile({ directory: t.directory, file: input.file })
     if (file instanceof Error) return file
     const kind = file.type === 'text/html' ? 'html' : 'doc'
     if (input.kind && input.kind !== kind) return refuse(kind === 'html' ? 'An .html file is a page: publish it as kind html.' : 'Kind html needs one self-contained .html file.')
@@ -215,7 +223,12 @@ export function createWorkspaceItems() {
     if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
     const before = sent.get(key)
     const show = input.show === true || input.op === 'show'
-    if (before && before.digest === digest && (input.title ?? before.title) === before.title && !show) return { id: input.id, v: before.v, unchanged: true }
+    if (before && before.digest === digest && (input.title ?? before.title) === before.title) {
+      if (!show) return { id: input.id, v: before.v, unchanged: true }
+      const looked = await look()
+      // A hub from before the show route: the file is sent again with the request to look.
+      if (!(looked instanceof Error)) return { ...looked, unchanged: true }
+    }
     const published = await answer(
       await fetch(url, {
         method: 'PUT',
@@ -235,7 +248,7 @@ export function createWorkspaceItems() {
     const v = typeof published['v'] === 'number' ? published['v'] : 0
     sent.set(key, { digest, v, title: input.title ?? before?.title ?? null })
     logger.log(`published item ${input.id} v${v} (${kind}, ${file.size} bytes) to thread ${t.threadId}`)
-    return { id: input.id, v, ...(typeof published['url'] === 'string' && { url: published['url'] }) }
+    return { id: input.id, v, ...(show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }) }
   }
 
   // The bot that owns the session. It publishes itself when it is on a hub, else through each
