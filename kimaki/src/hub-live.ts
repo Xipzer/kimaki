@@ -17,7 +17,7 @@ const logger = createLogger('LIVE')
 const PROGRESS_CHARS = 4_000
 const TOOLS_KEPT = 50
 
-type Tool = { id: string; name: string; title?: string; status: 'running' | 'done' | 'failed'; progress?: string }
+type Tool = { id: string; name: string; title?: string; status: 'running' | 'done' | 'failed'; progress?: string; called?: boolean }
 type Run = {
   run: string
   block: string | null
@@ -39,6 +39,10 @@ function titleOf(input: Record<string, unknown> | undefined): string | undefined
     if (typeof value === 'string' && value.trim()) return value.replace(/\s+/g, ' ').slice(0, 200)
   }
   return undefined
+}
+
+export function liveTools(tools: Iterable<Tool>): Array<Omit<Tool, 'called'>> {
+  return [...tools].filter((tool) => tool.called).map(({ called: _called, ...tool }) => tool)
 }
 
 function progressOf(metadata: Record<string, unknown> | undefined): string | undefined {
@@ -65,7 +69,9 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
     if (r.ended) Object.assign(body, { reasoning: null, tools: [] })
     else {
       if (r.reasoningDirty && r.block) body['reasoning'] = { block: r.block, offset, text: r.text.slice(offset) }
-      if (r.toolsDirty) body['tools'] = [...r.tools.values()]
+      // A tool whose input is still streaming has no title yet: shown once it is called, never as a bare name
+      // (one whose call was cut off by a retry never is).
+      if (r.toolsDirty) body['tools'] = liveTools(r.tools.values())
     }
     r.reasoningDirty = false
     r.toolsDirty = false
@@ -138,7 +144,7 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
         const r = runs.get(thread)
         const tool = r?.tools.get(event.data.id)
         if (!r || !tool) return
-        if (event.type === 'session.tool.called') { const title = titleOf(event.data.input); if (title) tool.title = title }
+        if (event.type === 'session.tool.called') { tool.called = true; const title = titleOf(event.data.input); if (title) tool.title = title }
         if (event.type === 'session.tool.progress') { const progress = progressOf(event.data.metadata); if (progress) tool.progress = progress }
         if (event.type === 'session.tool.success') tool.status = 'done'
         if (event.type === 'session.tool.failed') tool.status = 'failed'
