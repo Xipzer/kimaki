@@ -31,6 +31,7 @@ import {
   isDeadLogin,
   parseModel,
   pick,
+  rotationAccounts,
   isBlock,
   isModelSwitch,
   loginKey,
@@ -87,7 +88,9 @@ export default Plugin.define({
       const integration = await ctx.integration.get({ integrationID: await integrationOf(providerID) }).catch(() => undefined)
       const credentials = (integration?.data.connections ?? []).filter((item) => item.type === 'credential')
       for (const item of credentials) if (item.type === 'credential' && item.method === 'key') paidKeys.add(item.id)
-      const ids = credentials.map((item) => item.id)
+      // Option `apiKeys: "never"`: a provider with a subscription login never moves to one of its API
+      // keys (a session waits for a login's reset instead). A provider that only has keys keeps them.
+      const ids = rotationAccounts({ credentials: credentials.flatMap((item) => (item.type === 'credential' ? [{ id: item.id, method: item.method }] : [])), apiKeys: ctx.options.apiKeys })
       return ids.length === 0 ? [ENV_ACCOUNT] : ids
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { classify, isDeadLogin, loginKey, parseModel, pick, type Block, type FailedRequest } from './fallback.ts'
+import { classify, isDeadLogin, loginKey, parseModel, pick, rotationAccounts, type Block, type FailedRequest } from './fallback.ts'
 
 const now = Date.parse('2026-10-02T12:00:00Z')
 const iso = (time: number | undefined) => (time === undefined ? undefined : new Date(time).toISOString())
@@ -398,4 +398,11 @@ test('fork: an API key is the last resort, after every model on every subscripti
   // Every login used up: the keys, in order.
   expect(pick({ ranking, accounts, blocks: [allLimited('login_a'), allLimited('login_b')], now, lastResort })).toEqual({ model: ranking[0], credentialID: 'key_a' })
   expect(pick({ ranking, accounts, blocks: [allLimited('login_a'), allLimited('login_b'), allLimited('key_a')], now, lastResort })).toEqual({ model: ranking[0], credentialID: 'key_b' })
+})
+
+test('fork: apiKeys never keeps API keys out of the rotation where a login exists, and leaves a key-only provider alone', () => {
+  const credentials = [{ id: 'login_a', method: 'oauth' }, { id: 'key_a', method: 'key' }, { id: 'login_b', method: 'oauth' }]
+  expect(rotationAccounts({ credentials })).toEqual(['login_a', 'key_a', 'login_b'])
+  expect(rotationAccounts({ credentials, apiKeys: 'never' })).toEqual(['login_a', 'login_b'])
+  expect(rotationAccounts({ credentials: [{ id: 'key_only', method: 'key' }], apiKeys: 'never' })).toEqual(['key_only'])
 })
