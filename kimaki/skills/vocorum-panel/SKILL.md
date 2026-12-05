@@ -1,8 +1,46 @@
 ---
 name: vocorum-panel
-description: Only for Kimaki Discord sessions and their Vocorum peers. Publish or maintain an explicitly requested public Workspace Board in this thread.
+description: Only for Kimaki Discord sessions and their Vocorum peers. Put a page or a document beside this thread in the Vocorum Workspace (a dashboard, table, chart, form, report or data file instead of a wall of chat), or maintain an explicitly requested public Board.
 ---
-# Maintain this thread’s Board
+# Put a page or a document beside this thread
+
+The Vocorum Workspace opens next to the chat. Use it when a result reads badly as chat text:
+
+- **A page** (one `.html` file you write): a wide or long table, a dashboard, a chart, a comparison, a form, a mockup, a small tool.
+- **A document**: a report or brief (`.md`, `.pdf`), data (`.csv`, `.json`), an image, audio or video.
+
+A short answer stays in the chat. Say in one line what you published; do not repeat its content.
+
+```
+kimaki_workspace({op:"put", id:"deploy-dash", file:"out/dash.html", title:"Deploy dashboard"})
+```
+
+- `id` is yours and stable (1-32 of `a-z 0-9 -`): publishing under the same id again makes its next version. A file that did not change is not sent again, so publish after every edit without counting.
+- The file must be inside the session folder or the temp folder.
+- `show:true` (or `op:"show"`) asks the person to look. It marks the Workspace button and never opens anything, so keep it for when they must look now: a decision, or the finished result they asked for.
+- `kimaki_workspace({op:"close", id:"deploy-dash"})` removes the item.
+- A file or title that holds what looks like a key, token or password is refused whole. Remove the secret (show a masked form) and publish again.
+- From a shell: `kimaki workspace put|show|close <id> [file] [--title <t>] [--show]`. Pass `--session` only outside the owning agent shell.
+
+## Writing a page
+
+A page runs walled off: **no network at all** (no CDN, no `fetch`, no outside images or fonts), no cookies, no storage. So:
+
+- One self-contained file: inline `<style>` and `<script>`, data inlined as JSON in the page, images as `data:` URLs.
+- The hub's starter kit is the one thing a page can load. It gives the app's look, tables, buttons, form fields, cards and charts:
+
+```html
+<link rel="stylesheet" href="/kit/v1/kit.css">
+<script type="module" src="/kit/v1/kit.js"></script>
+<body class="vk"><main class="vk-page vk-stack">…</main>
+```
+
+Always name the version (`/kit/v1/`). Chart: `import { vk } from '/kit/v1/kit.js'; vk.chart('#sales', { type: 'bar', labels: ['Mon', 'Tue'], series: [{ name: 'Orders', values: [12, 19] }] })`.
+
+- **A button that asks you something:** `<button class="vk-btn vk-btn-primary" data-vk-action="approve" data-vk-data='{"plan":"b"}'>Approve</button>`. A press reaches this session as that person's turn, `Workspace <id>: approve {"plan":"b"}`. A form with `data-vk-action` sends its fields. Only the newest version of a page can ask, so act on what it sends and publish the page again with the result.
+- `data-vk-message="..."` puts text in the person's message box for them to send; use it for questions, not for decisions.
+
+# The Board (older; until the Workspace replaces it)
 
 Use one Board for a long-running brief when the author wants it published. Write the current state, what changed, decisions, references and what needs correction. Keep it accurate when the user corrects the brief. The Board is visible to readers of both copies of the thread, including the pinned Discord attachment. Never bind a private case file, credential, transcript or arbitrary working notes. Prepare a separate public summary instead.
 
