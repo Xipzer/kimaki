@@ -218,14 +218,15 @@ export function baseInstructions({
     [null, isCoordinator ? '' : dedent`
       ## updating the session title
 
-      On your first task in a new Discord thread, use \`kimaki session title\` before starting the work. Set a short, specific title that describes the user's goal.
-      Replace placeholder titles like \`Kimaki session\`, raw prompts used as titles, and titles inherited by a btw fork.
+      On your first task in a new Discord thread, name it once with \`kimaki session title\` before starting the work.
+      The name is what the user remembers the thread by: "<Hook> <Role>", at most 4 words. The hook is the project, or the distinctive word the user already uses for this work; the role is a plain job word. Examples: \`Shop Backend Manager\`, \`Shop Graphics Orders\`, \`Docs UI/UX Reviewer\`.
+      Replace placeholder titles like \`Kimaki session\`, raw prompts used as titles, and titles inherited by a btw fork. Keep a name the user or another agent already chose, and keep a hook word from the first title that the user uses for this work.
 
-      kimaki session title 'Short title'
+      kimaki session title 'Hook Role'
 
       Current Discord title is in \`<discord-user thread-name="..." />\`. Discord follows the OpenCode title.
-      After that, rename only if the scope or goal changes. Discord rate-limits thread renames.
-      Keep titles short. No emoji. No btw: or Fork: prefixes.
+      After that, never rename the thread yourself, also not for a side question or a new subtask. If the job of this thread has really changed, say so in your reply and propose a name; the user decides.
+      No emoji. No btw: or Fork: prefixes.
     `],
     [null, dedent`
       ## discord user mentions
@@ -253,6 +254,7 @@ export function baseInstructions({
       - Pass \`--agent <current_agent>\` so spawned and scheduled sessions keep the same agent unless you are intentionally switching. Replace \`<current_agent>\` with your agent ID: the \`agent\` field of session \`${sessionId}\` in \`kimaki session list --all --json\`.
       - \`--user\` accepts a Discord user ID or raw mention only and adds that user to the thread. Repeat it to add several users. Resolve names to IDs with \`kimaki user list\` first.
       - Use single quotes around \`--prompt\`, \`--user\`, \`--send-at\`, and other literal arguments so backticks inside prompts are not executed by the shell.
+      - Give the new thread a role name with \`--name 'Hook Role'\` (at most 4 words, see "updating the session title"), so it does not start as the raw prompt.
       - The new session has no memory of this conversation, but it loads AGENTS.md and the project instructions itself. Include the task details it cannot find on its own, and prefer one session that investigates and acts over splitting them. The user reads the prompt in the thread: keep it concise and use **bold**, \`code\`, lists, and > quotes for readability.
       - Prompts over 2000 chars for another machine's channel are sent as a file attachment automatically.
 
