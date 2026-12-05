@@ -165,6 +165,9 @@ test('fork: a thread renamed on Discord is passed to the other chat\'s bot, whic
     await thread.setName('Shop Graphics Orders')
     const told = await waitFor({ label: 'the rename passed to the peer', timeout: 15_000, check: async () => calls.find((call) => call.url === 'POST /kimaki/mirror.channel') ?? null })
     expect(told).toMatchObject({ auth: 'Bearer peer-token', body: { channel: { id: discordThread, guild_id: twin.discord.guildId, type: 11, name: 'Shop Graphics Orders', parent_id: twin.channelId } } })
+    // With the thread's state and owner: a hub that replaces what a copy leaves out must not reopen, unlock or orphan it.
+    expect(told.body.channel).toMatchObject({ owner_id: expect.stringMatching(/^\d+$/), thread_metadata: { archived: false, locked: false, auto_archive_duration: 1440, archive_timestamp: expect.stringMatching(/^\d{4}-/) } })
+    expect(Object.keys(told.body.channel).sort()).toEqual(expect.arrayContaining(['flags', 'guild_id', 'id', 'name', 'owner_id', 'parent_id', 'thread_metadata', 'type']))
     // Another change of the same thread (not its name): nothing more is sent.
     await thread.setRateLimitPerUser(5)
     await sleep(1_000)
@@ -174,7 +177,7 @@ test('fork: a thread renamed on Discord is passed to the other chat\'s bot, whic
     const before = calls.length
     expect(await sweepThreadNames(discord)).toBeGreaterThanOrEqual(1)
     await waitFor({ label: 'the catch-up passed on', check: async () => calls.slice(before).find((call) => call.body.channel?.id === discordThread) ?? null })
-    expect(calls.slice(before).find((call) => call.body.channel?.id === discordThread)!.body.channel).toMatchObject({ name: 'Shop Graphics Orders', type: 11, parent_id: twin.channelId })
+    expect(calls.slice(before).find((call) => call.body.channel?.id === discordThread)!.body.channel).toMatchObject({ name: 'Shop Graphics Orders', type: 11, parent_id: twin.channelId, owner_id: expect.stringMatching(/^\d+$/), thread_metadata: { archived: false, locked: false } })
 
     // The hub-side bot's part: that channel goes to the hub's mirror, with the bot's credential.
     expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'machine:secret' }, told.body.channel)).toEqual({ mirrored: true })
