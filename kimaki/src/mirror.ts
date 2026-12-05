@@ -390,8 +390,7 @@ export function watchRenames(bot: Bot, { sweepAfterMs = 90_000 }: { sweepAfterMs
     void projectChannels().then((channels) => {
       // A thread without a session is not on the hub: passing it on would create it there.
       if (!channels.has(after.parentId!) || !bot.store.getState().roots[after.id]) return
-      // The same fields as on adoption (peerThreadFor).
-      fanOutToPeers(bot, 'mirror.channel', { channel: { id: after.id, guild_id: after.guildId, type: after.type, name: after.name, parent_id: after.parentId } })
+      fanOutToPeers(bot, 'mirror.channel', { channel: threadForMirror(after) })
       logger.log(`thread ${after.id} renamed on Discord to "${after.name}": told the other chat`)
     })
   }
@@ -428,13 +427,42 @@ export async function sweepThreadNames(bot: Bot, told = new Map<string, string>(
     // Only threads with a session: those are the ones the hub has. Passing on any other would create it there.
     if (!channel.isThread() || !channel.parentId || !channels.has(channel.parentId) || channel.archived || !bot.store.getState().roots[channel.id]) continue
     told.set(channel.id, channel.name)
-    fanOutToPeers(bot, 'mirror.channel', { channel: { id: channel.id, guild_id: channel.guildId, type: channel.type, name: channel.name, parent_id: channel.parentId } })
+    fanOutToPeers(bot, 'mirror.channel', { channel: threadForMirror(channel) })
     sent++
     // Not all at once: the other bot passes each one on to the hub.
     await new Promise((settle) => setTimeout(settle, 40))
   }
   if (sent > 0) logger.log(`thread names: ${sent} open thread(s) passed to the other chat`)
   return sent
+}
+
+// A thread as Discord's API gives it, from what the gateway keeps: the hub replaces what a copy
+// leaves out on a hub from before 5 Dec 2026 (archived and locked back to false, its starter
+// forgotten), so a rename carries the thread's state and owner too.
+export function threadForMirror(thread: AnyThreadChannel): Record<string, unknown> {
+  const archivedAt = thread.archiveTimestamp ?? thread.createdTimestamp ?? Date.now()
+  return {
+    id: thread.id,
+    guild_id: thread.guildId,
+    type: thread.type,
+    name: thread.name,
+    parent_id: thread.parentId,
+    owner_id: thread.ownerId,
+    thread_metadata: {
+      archived: thread.archived === true,
+      auto_archive_duration: thread.autoArchiveDuration ?? 1440,
+      archive_timestamp: new Date(archivedAt).toISOString(),
+      locked: thread.locked === true,
+      ...(thread.invitable !== null && { invitable: thread.invitable }),
+      ...(thread.createdTimestamp && { create_timestamp: new Date(thread.createdTimestamp).toISOString() }),
+    },
+    ...(thread.lastMessageId && { last_message_id: thread.lastMessageId }),
+    ...(thread.messageCount !== null && { message_count: thread.messageCount }),
+    ...(thread.memberCount !== null && { member_count: thread.memberCount }),
+    ...(thread.totalMessageSent !== null && { total_message_sent: thread.totalMessageSent }),
+    ...(thread.rateLimitPerUser !== null && { rate_limit_per_user: thread.rateLimitPerUser }),
+    flags: thread.flags.bitfield,
+  }
 }
 
 // The hub-side bot's part: the channel as the other chat's bot saw it goes to the hub's mirror.
