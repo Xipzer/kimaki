@@ -20,7 +20,7 @@ import { setChannelAgent, setChannelModel, setGlobalModel, setVerbosity } from '
 import { channelWorktrees, manageWorktree, newWorktree, setAutoWorktrees } from './commands/worktree-commands.ts'
 import { ConfigError, DbError, DiscordError, FilesystemError, OpenCodeUnavailableError } from './errors.ts'
 import { firstTitles, putThreadMeta, sendFirstTitles } from './hub-threads.ts'
-import { listAgents, saveRole } from './agents-directory.ts'
+import { hubRoles, listAgents, saveRole } from './agents-directory.ts'
 import { RESTART_EXIT_CODE } from './lock-server.ts'
 import { abort, cancelQueuedPrompt, clearQueue, send, shell, upload } from './prompt.ts'
 import { createTask, deleteTask, editTask, runTaskNow } from './scheduler.ts'
@@ -705,6 +705,8 @@ export const lockRoutes = {
       return { threadId: target.threadId, roleLine: (result as { role_line?: string | null } | null)?.role_line ?? null }
     },
   }),
+  // Fork (agents-directory.ts): the hub's role lines by session, for the other bot of this machine.
+  'agents.roles': route({ input: z.object({}).strict(), run: async (bot) => ({ roles: await hubRoles(bot) }) }),
   // Fork (agents-directory.ts): who runs here, what each is for, and whether it is busy.
   'agents.list': route({
     input: z.object({ all: z.boolean().optional() }).strict(),
