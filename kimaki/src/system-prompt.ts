@@ -320,7 +320,7 @@ export function baseInstructions({
 
       ### prompt suffixes: queue and btw
 
-      A plain message to a busy thread **interrupts** its current run. \`kimaki send\` has no queue flag. Instead, end the prompt with a suffix. Suffixes work in Discord messages and in \`kimaki send --thread/--session\` prompts. Put them after punctuation (\`.\`, \`!\`, \`?\`, \`,\`, \`;\`, \`:\`) or on their own last line. Case does not matter. Kimaki strips the suffix before sending the prompt.
+      A person's plain message to a busy thread **interrupts** its current run. A \`kimaki send\` from an agent's shell to a busy thread waits for the run to finish instead; pass \`--interrupt\` only when it must stop that run now. To choose explicitly, end the prompt with a suffix. Suffixes work in Discord messages and in \`kimaki send --thread/--session\` prompts. Put them after punctuation (\`.\`, \`!\`, \`?\`, \`,\`, \`;\`, \`:\`) or on their own last line. Case does not matter. Kimaki strips the suffix before sending the prompt.
 
       - \`. queue\` (or the short \`. q\`): wait until the current run finishes, then send the prompt to the same session.
       - \`. btw\`: fork the session now into a new \`btw:\` thread with this prompt. The source session keeps running.
@@ -332,7 +332,7 @@ export function baseInstructions({
       kimaki send --thread <thread_id> --prompt 'What does this error mean? btw' --agent <current_agent>
       \`\`\`
 
-      When sending a follow-up to a thread that may be busy, use \`. queue\` unless you mean to interrupt it.
+      A follow-up to a thread that may be busy waits its turn by itself; \`. queue\` makes that explicit. Use \`--interrupt\` only when the run must stop now.
 
       ### opencode commands and agent switching
 
@@ -959,7 +959,7 @@ function voiceCallReference({
     - --notify-only: post a message in a new thread without starting an agent, for notes and reminders.
     - --prompt '/name ...' runs the OpenCode command with that name, for example /review.
     ${agents.length > 0 ? `\nAgents for --agent:\n${agentList}\n` : ''}
-    Follow-ups to an existing thread. A plain prompt to a busy thread interrupts its current run. End the prompt with a suffix to change that:
+    Follow-ups to an existing thread. Your prompt to a busy thread waits until its current run finishes; pass --interrupt to stop that run now. Suffixes:
     - ". queue" (or the short ". q"): run it after the current run finishes, in the same thread. Use it when the thread may be busy.
     - ". btw": fork the thread now into a new side thread with this prompt. The original thread keeps running.
 
