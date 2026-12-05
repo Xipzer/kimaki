@@ -15,7 +15,7 @@ const cut: DeterministicMatcher = { id: 'cut-marker', priority: 60, when: { late
 // Who wrote it: a person, or another agent's relay with its thread's name.
 const relay: DeterministicMatcher = { id: 'relay-marker', priority: 60, when: { latestUserTextRegex: 'relay-marker[\\s\\S]*from="agent" from-thread="Relay source' }, then: { parts: textParts('relay seen as agent') } }
 const typed: DeterministicMatcher = { id: 'typed-marker', priority: 60, when: { latestUserTextRegex: 'typed-marker[\\s\\S]*from="person" />' }, then: { parts: textParts('typed seen as person') } }
-const matchers = [relay, typed, reply('relay-marker', 'relay unlabelled'), reply('typed-marker', 'typed unlabelled'), slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
+const matchers = [relay, typed, reply('waited-marker', 'waited ok'), reply('urgent-marker', 'urgent ok'), reply('relay-marker', 'relay unlabelled'), reply('typed-marker', 'typed unlabelled'), slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -101,4 +101,22 @@ test('fork: the model is told whether a person typed a message or another agent 
   const sent = await send(bot, { threadId: target.id, prompt: 'Please check relay-marker', senderSessionId: bot.store.getState().roots[source.id]! })
   if (sent instanceof Error) throw sent
   await waitForBotMessageContaining({ discord: twin.discord, threadId: target.id, text: 'relay seen as agent' })
+})
+
+test('fork: another agent\'s message waits for a busy thread\'s run; with interrupt it stops the run', async () => {
+  const source = Object.entries(bot.store.getState().roots).find(([, session]) => session)![1]
+  const target = await slowThread('Busy for relays')
+  const waited = await send(bot, { threadId: target.id, prompt: 'Then this waited-marker', senderSessionId: source })
+  if (waited instanceof Error) throw waited
+  // The run is not stopped: its own answer comes first, then the relay's.
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: target.id, text: 'slow-done' })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: target.id, text: 'waited ok' })
+  const text = await twin.discord.thread(target.id).text()
+  expect(text.indexOf('slow-done')).toBeLessThan(text.indexOf('waited ok'))
+
+  const second = await slowThread('Busy, then stopped')
+  const urgent = await send(bot, { threadId: second.id, prompt: 'Stop now urgent-marker', senderSessionId: source, interrupt: true })
+  if (urgent instanceof Error) throw urgent
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: second.id, text: 'urgent ok' })
+  expect(await twin.discord.thread(second.id).text()).not.toContain('slow-done')
 })
