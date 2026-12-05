@@ -372,7 +372,7 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
 //   Discord: thread, project channel or its category renamed
 //     ─▶ this (Discord-side) bot ─▶ peer bot, route `mirror.channel` ─▶ PUT /hub/mirror/channels/:id
 //
-// Only what the hub already has: project channels, their categories and the session threads in them.
+// Only what the hub already has: project channels, their categories and the threads in them (known=1).
 export function watchRenames(bot: Bot, { sweepAfterMs = 90_000 }: { sweepAfterMs?: number } = {}): () => void {
   if (bot.hubGateway || bot.peerDataDirs.length === 0) return () => undefined
   const projectChannels = async () => new Set((await bot.db.query.channel_directories.findMany({ columns: { channel_id: true } }).catch(() => [])).map((row) => row.channel_id))
@@ -388,8 +388,8 @@ export function watchRenames(bot: Bot, { sweepAfterMs = 90_000 }: { sweepAfterMs
   const onThread = (_before: AnyThreadChannel, after: AnyThreadChannel) => {
     if (!after.parentId || !changed(after.id, after.name)) return
     void projectChannels().then((channels) => {
-      // A thread without a session is not on the hub: passing it on would create it there.
-      if (!channels.has(after.parentId!) || !bot.store.getState().roots[after.id]) return
+      // Any thread under a project channel: the hub writes only one it already has (known=1).
+      if (!channels.has(after.parentId!)) return
       fanOutToPeers(bot, 'mirror.channel', { channel: threadForMirror(after) })
       logger.log(`thread ${after.id} renamed on Discord to "${after.name}": told the other chat`)
     })
@@ -424,8 +424,8 @@ export async function sweepThreadNames(bot: Bot, told = new Map<string, string>(
   const channels = new Set((await bot.db.query.channel_directories.findMany({ columns: { channel_id: true } }).catch(() => [])).map((row) => row.channel_id))
   let sent = 0
   for (const channel of bot.discord.channels.cache.values()) {
-    // Only threads with a session: those are the ones the hub has. Passing on any other would create it there.
-    if (!channel.isThread() || !channel.parentId || !channels.has(channel.parentId) || channel.archived || !bot.store.getState().roots[channel.id]) continue
+    // Every open thread under a project channel: the hub writes only one it already has (known=1).
+    if (!channel.isThread() || !channel.parentId || !channels.has(channel.parentId) || channel.archived) continue
     told.set(channel.id, channel.name)
     fanOutToPeers(bot, 'mirror.channel', { channel: threadForMirror(channel) })
     sent++
@@ -470,7 +470,7 @@ export async function mirrorChannel(bot: Pick<Bot, 'hubUrl' | 'token'>, channel:
   const id = channel['id']
   if (!bot.hubUrl || typeof id !== 'string' || !/^\d{1,20}$/.test(id)) return { mirrored: false }
   // `known=1`: only a channel the hub already has is written (404 otherwise, nothing made). A hub
-  // from before that ignores it, which is why only session threads are passed on (watchRenames).
+  // from before 5 Dec 2026 ignores it and would create the thread.
   const response = await fetch(`${bot.hubUrl}/hub/mirror/channels/${id}?known=1`, {
     method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(channel), signal: AbortSignal.timeout(30_000),
   }).catch((error: Error) => error)
