@@ -83,6 +83,12 @@ test('hello, then the queue as it changes, and the queue buttons', async () => {
   await waitReport(thread, 'pear delivered', (b) => b.left.some((l: any) => l.id === `m${pear.id}` && l.outcome === 'delivered'))
   expect(await click(thread, `queue:remove:m${pear.id}`)).toEqual({ type: 6, data: { outcome: 'started' } })
   expect(await click(thread, 'queue:remove:mnothing')).toEqual({ type: 6, data: { outcome: 'gone' } })
+  // The thread's merge setting rides on its report.
+  expect(reports(thread).at(-1).merge_auto).toBe(false)
+  bot.features.queueMerge.setAuto(bot, thread, true)
+  await waitReport(thread, 'merge auto on', (b) => b.merge_auto === true)
+  bot.features.queueMerge.setAuto(bot, thread, false)
+  await waitReport(thread, 'merge auto off', (b) => b === reports(thread).at(-1) && b.merge_auto === false)
   // seq only grows.
   const seqs = reports(thread).map((b) => b.seq)
   expect(seqs).toEqual([...seqs].sort((a, b) => a - b))

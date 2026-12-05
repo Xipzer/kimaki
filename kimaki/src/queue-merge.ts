@@ -17,6 +17,7 @@ const logger = createLogger('QUEUE')
 const QUIET_MS = 500
 
 export function createQueueMerge({ quietMs = QUIET_MS }: { quietMs?: number } = {}) {
+  let onChange: (threadId: string) => void = () => undefined
   let auto: Set<string> | null = null
   const file = (bot: Pick<Bot, 'dataDir'>) => path.join(bot.dataDir, 'queue-merge.json')
   const autoThreads = (bot: Pick<Bot, 'dataDir'>): Set<string> => {
@@ -54,9 +55,12 @@ export function createQueueMerge({ quietMs = QUIET_MS }: { quietMs?: number } = 
       fs.writeFileSync(temp, JSON.stringify({ auto: [...threads] }), { mode: 0o600 })
       fs.renameSync(temp, file(bot))
       logger.log(`auto merge of queued messages ${on ? 'on' : 'off'} in thread ${threadId}`)
+      onChange(threadId)
     },
     merge,
     start(bot: Bot): () => void {
+      // The hub's queue report carries the setting: a change reports the thread again.
+      onChange = (threadId) => bot.features.queues.settingChanged(threadId)
       let views = bot.store.getState().threads
       const unsubscribe = bot.store.subscribe((state) => {
         if (state.threads === views) return
