@@ -2,12 +2,17 @@
 //
 //   every 5 min, and at once when a state changes (never more than once a minute):
 //     credential.list ─▶ per login: the provider's own profile and usage answers (no tokens spent)
-//                     ─▶ per key: its name and last 4 (no provider tells a key's balance)
+//                     ─▶ per key: its name and last 4 (no provider tells a key's balance); an
+//                        Anthropic key is asked to count tokens, which is free and is refused
+//                        when the key has no credit
 //     fallback blocks ─▶ limited / out of credit, until when (only where the rotation plugin runs)
 //     ─▶ PUT /hub/accounts/usage {accounts: [...]}   (the hub gives it to the owner only)
 //
 // Tokens are read here to ask the providers and never leave this process: a row holds a label, an
 // email, numbers and times.
+
+import fs from 'node:fs'
+import path from 'node:path'
 
 import { oc, type Bot } from './bot.ts'
 import { createLogger } from './logger.ts'
@@ -32,6 +37,10 @@ export type AccountUsage = {
   windows?: UsageWindow[]
   balance?: { amount: number; currency: string }
   extra?: { enabled: boolean; used: number | null; limit: number | null }
+  // Threads of this machine with a run going on this account right now.
+  threads?: string[]
+  // The last time the rotation found it limited or out of credit, kept from when this reporting began.
+  last_limited?: { at: string; until?: string; model?: string; limit?: string }
   checked_at: string
 }
 
@@ -99,6 +108,20 @@ export function blockState({ blocks, credentialID, kind, now }: { blocks: readon
   return { state: 'limited', until, ...(pick.modelID !== '*' && { model: pick.modelID }), ...(pick.claim && { limit: pick.claim }) }
 }
 
+// Threads with a run going on a provider right now: they use that provider's active account.
+export function busyThreads(threads: Readonly<Record<string, { turn: { model: { providerID: string } | null } | null }>>, provider: string): string[] {
+  return Object.entries(threads).flatMap(([threadId, view]) => (view.turn?.model?.providerID === provider ? [threadId] : [])).sort()
+}
+
+// The newest limit seen per account. A limit that is still on is the same one, not a new one.
+export type LastLimited = Record<string, NonNullable<AccountUsage['last_limited']>>
+export function noteLimited({ before, id, state, now }: { before: LastLimited; id: string; state: Pick<AccountUsage, 'state' | 'until' | 'model' | 'limit'>; now: number }): LastLimited {
+  if (state.state !== 'limited' && state.state !== 'no_credit') return before
+  const known = before[id]
+  if (known && known.until === state.until && known.model === state.model && known.limit === state.limit) return before
+  return { ...before, [id]: { at: new Date(now).toISOString(), ...(state.until && { until: state.until }), ...(state.model && { model: state.model }), ...(state.limit && { limit: state.limit }) } }
+}
+
 const PROVIDERS = new Set(['anthropic', 'openai'])
 const ASK_EVERY_MS = 5 * 60_000
 const REPORT_GAP_MS = 60_000
@@ -113,6 +136,26 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
   if (!bot.hubGateway) return () => undefined
   // What the providers last said per credential: asked again only every few minutes.
   const asked = new Map<string, { at: number; fields: Partial<AccountUsage> }>()
+  const limitedFile = path.join(bot.dataDir, 'account-limits.json')
+  const readLimited = (): LastLimited => {
+    try {
+      const value: unknown = JSON.parse(fs.readFileSync(limitedFile, 'utf8'))
+      return isRecord(value) ? (value as LastLimited) : {}
+    } catch {
+      return {}
+    }
+  }
+  let limited = readLimited()
+  // Counting tokens costs nothing, and Anthropic refuses it for a key with no credit left.
+  async function keyHasCredit(key: string): Promise<boolean | null> {
+    const response = await fetch('https://api.anthropic.com/v1/messages/count_tokens', {
+      method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }] }), signal: AbortSignal.timeout(15_000),
+    }).catch(() => null)
+    if (!response) return null
+    if (response.ok) return true
+    return /credit balance/i.test(await response.text().catch(() => '')) ? false : null
+  }
   let lastSent = ''
   let lastSentAt = 0
   let missing = false
@@ -132,7 +175,16 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
       const base = { id: credential.id, provider: credential.integrationID, active: credential.active, checked_at: new Date(now).toISOString() }
       if (value.type === 'key') {
         const key = value.key
-        rows.push({ ...base, kind: 'key', label: `${credential.label} …${key.slice(-4)}`, ...(blockState({ blocks, credentialID: credential.id, kind: 'key', now }) ?? { state: 'ok' as const }) })
+        const before = asked.get(credential.id)
+        let fields = before?.fields ?? {}
+        if (credential.integrationID === 'anthropic' && (!before || now - before.at >= askEveryMs)) {
+          const credit = await keyHasCredit(key)
+          fields = credit === null ? fields : { state: credit ? 'ok' : 'no_credit', checked_at: base.checked_at }
+          asked.set(credential.id, { at: now, fields })
+        }
+        const state = blockState({ blocks, credentialID: credential.id, kind: 'key', now }) ?? { state: fields.state ?? ('ok' as const) }
+        limited = noteLimited({ before: limited, id: credential.id, state, now })
+        rows.push({ ...base, ...(fields.checked_at && { checked_at: fields.checked_at }), kind: 'key', label: `${credential.label} …${key.slice(-4)}`, ...state, ...(credential.active && { threads: busyThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
         continue
       }
       if (value.type !== 'oauth') continue
@@ -156,8 +208,13 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
       // A window the provider reports as full is a limit also where no rotation plugin tracks it.
       const full = fields.windows?.filter((window) => window.used >= 1).sort((a, b) => (b.resets_at ?? '').localeCompare(a.resets_at ?? ''))[0]
       const state: Pick<AccountUsage, 'state' | 'until' | 'model' | 'limit'> = blocked ?? (full ? { state: 'limited', ...(full.resets_at && { until: full.resets_at }), limit: full.name } : { state: 'ok' })
-      rows.push({ ...base, kind: 'login', label: credential.label, ...fields, ...state })
+      limited = noteLimited({ before: limited, id: credential.id, state, now })
+      rows.push({ ...base, kind: 'login', label: credential.label, ...fields, ...state, ...(credential.active && { threads: busyThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
     }
+    // An account that was removed is forgotten.
+    const kept = Object.fromEntries(Object.entries(limited).filter(([id]) => rows.some((row) => row.id === id)))
+    if (JSON.stringify(kept) !== JSON.stringify(readLimited())) fs.writeFileSync(limitedFile, JSON.stringify(kept), { mode: 0o600 })
+    limited = kept
     return rows
   }
 
