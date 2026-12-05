@@ -77,6 +77,19 @@ test('a session started on one side is mirrored on the other; a prompt from eith
   expect((info.metadata?.['kimaki'] as { dataDir?: string }).dataDir).toBe(dataDiscord)
 }, 120_000)
 
+test('fork: a new session title is taken by the thread of each chat, whichever side set it', async () => {
+  const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
+  const hubThread = threadOf(hub, sessionId)!
+  const names = () => Promise.all([discordThread, hubThread].map(async (id) => (await twin.discord.thread(id).getChannel())?.name))
+  // As `kimaki session title` does on the bot it is run against: the session, and that bot's own thread.
+  await (await server.client()).session.update({ sessionID: sessionId, title: 'Shop   Backend Manager' })
+  await waitFor({ label: 'both threads renamed', timeout: 15_000, check: async () => ((await names()).every((name) => name === 'Shop Backend Manager') ? true : null) })
+  // The same title again changes nothing and loops nowhere.
+  await (await server.client()).session.update({ sessionID: sessionId, title: 'Shop Backend Manager' })
+  await (await server.client()).session.update({ sessionID: sessionId, title: 'Shop Frontend Manager' })
+  await waitFor({ label: 'both threads renamed again', timeout: 15_000, check: async () => ((await names()).every((name) => name === 'Shop Frontend Manager') ? true : null) })
+})
+
 test('prompts queued on Discord while the session is busy (typed and from the CLI) show in the hub', async () => {
   await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Start the queue case' })
   const discordThread = await waitFor({

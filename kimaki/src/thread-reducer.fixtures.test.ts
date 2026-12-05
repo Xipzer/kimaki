@@ -373,6 +373,7 @@ test('execute-background: a shell an execute script moved to the background coun
       "-# » **user:** Call the execute tool exactly once with this code: const r = await tools.shell({ command: 'sleep 4; echo fixture-done', timeout: 500 }); return r.shellID. Then reply with one short line saying the shell runs in the background. When its background result arrives later, reply with one short line.",
       "[typing on]",
       "-# *using anthropic/claude-opus-5-5 high ⋅ build*",
+      "[rename] Background shell execution",
       "-# ┣ execute",
       "\\nThe shell command runs in the background as \`sh_22ddf9d41001RvXCkEJY8ydeuC\`.",
       "[typing off]",
