@@ -22,6 +22,7 @@ import type { HubLive } from './hub-live.ts'
 import type { WorkspaceBoards } from './workspace-board.ts'
 import type { WorkspaceItems } from './workspace-items.ts'
 import type { QueueMerge } from './queue-merge.ts'
+import type { SiteRelay } from './workspace-relay.ts'
 import type { OpenCodeClient, OpencodeConnection } from './opencode-server.ts'
 import type { Route } from './routes.ts'
 import type { Clock } from './scheduler.ts'
@@ -61,6 +62,8 @@ export type BotFeatures = {
   items: WorkspaceItems
   // Fork (queue-merge.ts): queued messages folded into one prompt, on his action or a thread's auto setting.
   queueMerge: QueueMerge
+  // Fork (workspace-relay.ts): requests to a Workspace site, from the hub to the web app on this machine.
+  siteRelay: SiteRelay
   queues: HubQueues
   live: HubLive
 }
