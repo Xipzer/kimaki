@@ -206,3 +206,23 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   // Named after him, not after the command line the bot used.
   expect(lines[0].content).toContain('owner')
 }, 120_000)
+
+test.skipIf(!source)('plans and keys: the bot\'s report is taken by the hub and read back by the owner as one line per account', async () => {
+  const { putAccounts, toWire } = await import('./account-usage.ts')
+  const now = Date.now()
+  const rows = [
+    { id: 'cred_1', kind: 'login' as const, provider: 'anthropic', label: 'someone@example.com', account: 'someone@example.com', plan: 'Max 20x', active: true, fingerprint: 'cred_1', state: 'limited' as const, until: new Date(now + 3_600_000).toISOString(), limit: 'seven_day',
+      windows: [{ name: 'five_hour', used: 0, resets_at: null }, { name: 'seven_day', used: 1, resets_at: new Date(now + 3_600_000).toISOString() }], extra: { enabled: false, used: null, limit: null },
+      threads: [{ id: '300000000000000002', working: true }], last_limited: { at: new Date(now - 60_000).toISOString(), until: new Date(now + 3_600_000).toISOString(), limit: 'seven_day' }, checked_at: new Date(now).toISOString() },
+    { id: 'cred_2', kind: 'login' as const, provider: 'openai', label: 'OAuth', account: 'other@example.com', plan: 'ChatGPT Pro', active: true, fingerprint: 'cred_2', state: 'ok' as const, windows: [{ name: 'seven_day', used: 0.19, resets_at: new Date(now + 86_400_000).toISOString() }], balance: { amount: 12, currency: 'credits' }, checked_at: new Date(now).toISOString() },
+    { id: 'cred_3', kind: 'key' as const, provider: 'anthropic', label: 'Work key …9f3a', active: false, fingerprint: 'f'.repeat(64), state: 'no_credit' as const, checked_at: new Date(now).toISOString() },
+  ]
+  const response = await putAccounts(bot!, rows)
+  if (response instanceof Error) throw response
+  expect(response.status, await response.clone().text()).toBe(200)
+  const read = (await owner.json('/client/usage/plans')) as { accounts: any[] }
+  expect(read.accounts.map((account) => [account.id, account.kind, account.status]).sort()).toEqual(rows.map((row) => [toWire(row)['id'], row.kind === 'key' ? 'key' : 'plan', toWire(row)['status']]).sort())
+  const claude = read.accounts.find((account) => account.id === 'claude:someone@example.com')
+  expect(claude).toMatchObject({ provider: 'Claude', name: 'Max 20x', active: true, machines: [machine], limited_by: { limit: 'seven_day' }, limits: [{ id: 'five_hour', used: 0 }, { id: 'seven_day', used: 100 }] })
+  expect(read.accounts.find((account) => account.kind === 'key')).toMatchObject({ provider: 'Anthropic', name: 'Work key', hint: '…9f3a', status: 'credit' })
+}, 60_000)

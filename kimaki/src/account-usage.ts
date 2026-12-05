@@ -6,11 +6,12 @@
 //                        Anthropic key is asked to count tokens, which is free and is refused
 //                        when the key has no credit
 //     fallback blocks ─▶ limited / out of credit, until when (only where the rotation plugin runs)
-//     ─▶ PUT /hub/accounts/usage {accounts: [...]}   (the hub gives it to the owner only)
+//     ─▶ PUT /hub/usage/plans {accounts: [...]}   (Vocorum docs/plan-usage.md; the hub gives it to the owner only)
 //
 // Tokens are read here to ask the providers and never leave this process: a row holds a label, an
 // email, numbers and times.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -37,8 +38,10 @@ export type AccountUsage = {
   windows?: UsageWindow[]
   balance?: { amount: number; currency: string }
   extra?: { enabled: boolean; used: number | null; limit: number | null }
-  // Threads of this machine with a run going on this account right now.
-  threads?: string[]
+  // Threads of this machine on this account: those whose last model is this provider's, and whether a run is going.
+  threads?: Array<{ id: string; working: boolean }>
+  // Kept out of the report: what a stable id is made from.
+  fingerprint: string
   // The last time the rotation found it limited or out of credit, kept from when this reporting began.
   last_limited?: { at: string; until?: string; model?: string; limit?: string }
   checked_at: string
@@ -108,9 +111,73 @@ export function blockState({ blocks, credentialID, kind, now }: { blocks: readon
   return { state: 'limited', until, ...(pick.modelID !== '*' && { model: pick.modelID }), ...(pick.claim && { limit: pick.claim }) }
 }
 
-// Threads with a run going on a provider right now: they use that provider's active account.
-export function busyThreads(threads: Readonly<Record<string, { turn: { model: { providerID: string } | null } | null }>>, provider: string): string[] {
-  return Object.entries(threads).flatMap(([threadId, view]) => (view.turn?.model?.providerID === provider ? [threadId] : [])).sort()
+// Threads on a provider: a run going on it now, or its last run was on it. They use that provider's active account.
+export function providerThreads(threads: Readonly<Record<string, { turn: { model: { providerID: string } | null } | null; recentModels?: readonly string[] }>>, provider: string): Array<{ id: string; working: boolean }> {
+  return Object.entries(threads)
+    .flatMap(([id, view]) => {
+      if (view.turn?.model) return view.turn.model.providerID === provider ? [{ id, working: true }] : []
+      return view.recentModels?.[0]?.startsWith(`${provider}/`) ? [{ id, working: view.turn !== null }] : []
+    })
+    .sort((a, b) => a.id.localeCompare(b.id))
+}
+
+// --- The hub's wire format (Vocorum docs/plan-usage.md).
+
+const PROVIDER_NAMES: Record<string, { plan: string; key: string; prefix: string }> = {
+  anthropic: { plan: 'Claude', key: 'Anthropic', prefix: 'claude' },
+  openai: { plan: 'ChatGPT', key: 'OpenAI', prefix: 'chatgpt' },
+}
+const HOUR = 3_600_000
+const WINDOWS: Record<string, { label: string; window: number }> = {
+  five_hour: { label: '5-hour limit', window: 5 * HOUR },
+  seven_day: { label: 'Weekly limit', window: 168 * HOUR },
+  seven_day_opus: { label: 'Weekly limit, Opus', window: 168 * HOUR },
+  seven_day_sonnet: { label: 'Weekly limit, Sonnet', window: 168 * HOUR },
+}
+const STATUS: Record<AccountUsage['state'], string> = { ok: 'ok', limited: 'limited', no_credit: 'credit', needs_login: 'login', unreachable: 'unreachable' }
+const ms = (iso: string | undefined | null) => (iso ? Date.parse(iso) : undefined)
+const defined = <T extends Record<string, unknown>>(value: T): Partial<T> => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined && v !== null)) as Partial<T>
+
+// The same on every machine that holds the account, and never the secret: a login is its email,
+// a key (or a login with no email yet) a short digest. The hub refuses a long unbroken run.
+export function accountId(row: Pick<AccountUsage, 'provider' | 'kind' | 'account' | 'fingerprint'>): string {
+  const prefix = PROVIDER_NAMES[row.provider]?.prefix ?? row.provider
+  const email = row.kind === 'login' && row.account && /^[A-Za-z0-9_.@+-]{3,100}$/.test(row.account) && !/[A-Za-z0-9_+-]{32,}/.test(row.account) ? row.account.toLowerCase() : null
+  return email ? `${prefix}:${email}` : `${prefix}:${row.kind}:${crypto.createHash('sha256').update(row.fingerprint).digest('hex').slice(0, 12)}`
+}
+
+export function toWire(row: AccountUsage): Record<string, unknown> {
+  const names = PROVIDER_NAMES[row.provider]
+  const limited = row.state === 'limited' || row.state === 'no_credit'
+  return {
+    id: accountId(row),
+    provider: row.kind === 'key' ? (names?.key ?? row.provider) : (names?.plan ?? row.provider),
+    kind: row.kind === 'key' ? 'key' : 'plan',
+    name: row.kind === 'key' ? row.label.replace(/ …[^ ]*$/, '') : (row.plan ?? row.label),
+    hint: row.kind === 'key' ? row.label.match(/…[^ ]*$/)?.[0] : (row.account ?? row.label),
+    ...(row.account && { account: row.account }),
+    active: row.active,
+    status: STATUS[row.state],
+    ...(row.state !== 'ok' && { until: ms(row.until) ?? null }),
+    ...(limited && row.last_limited && { since: ms(row.last_limited.at) }),
+    ...((row.limit || row.model) && { limited_by: defined({ limit: row.limit, model: row.model }) }),
+    limits: (row.windows ?? []).map((window) => ({
+      id: window.name,
+      label: WINDOWS[window.name]?.label ?? window.name.replaceAll('_', ' '),
+      used: Math.round(window.used * 1000) / 10,
+      ...(WINDOWS[window.name] && { window: WINDOWS[window.name]!.window }),
+      resets_at: ms(window.resets_at) ?? null,
+    })),
+    ...(row.balance && { balance: { amount: row.balance.amount, unit: row.balance.currency } }),
+    ...(row.extra && { extra: defined({ enabled: row.extra.enabled, used: row.extra.used ?? undefined, limit: row.extra.limit ?? undefined }) }),
+    ...(row.last_limited && { last_limited: defined({ at: ms(row.last_limited.at), until: ms(row.last_limited.until), limit: row.last_limited.limit, model: row.last_limited.model }) }),
+    threads: row.threads ?? [],
+    read_at: Date.parse(row.checked_at),
+  }
+}
+
+export async function putAccounts(bot: Pick<Bot, 'hubGateway' | 'token'>, rows: readonly AccountUsage[]): Promise<Error | Response> {
+  return fetch(`${bot.hubGateway}/hub/usage/plans`, { method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ accounts: rows.map(toWire) }), signal: AbortSignal.timeout(20_000) }).catch((error: Error) => error)
 }
 
 // The newest limit seen per account. A limit that is still on is the same one, not a new one.
@@ -184,7 +251,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
         }
         const state = blockState({ blocks, credentialID: credential.id, kind: 'key', now }) ?? { state: fields.state ?? ('ok' as const) }
         limited = noteLimited({ before: limited, id: credential.id, state, now })
-        rows.push({ ...base, ...(fields.checked_at && { checked_at: fields.checked_at }), kind: 'key', label: `${credential.label} …${key.slice(-4)}`, ...state, ...(credential.active && { threads: busyThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
+        rows.push({ ...base, ...(fields.checked_at && { checked_at: fields.checked_at }), kind: 'key', fingerprint: crypto.createHash('sha256').update(key).digest('hex'), label: `${credential.label} …${key.slice(-4)}`, ...state, ...(credential.active && { threads: providerThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
         continue
       }
       if (value.type !== 'oauth') continue
@@ -209,7 +276,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
       const full = fields.windows?.filter((window) => window.used >= 1).sort((a, b) => (b.resets_at ?? '').localeCompare(a.resets_at ?? ''))[0]
       const state: Pick<AccountUsage, 'state' | 'until' | 'model' | 'limit'> = blocked ?? (full ? { state: 'limited', ...(full.resets_at && { until: full.resets_at }), limit: full.name } : { state: 'ok' })
       limited = noteLimited({ before: limited, id: credential.id, state, now })
-      rows.push({ ...base, kind: 'login', label: credential.label, ...fields, ...state, ...(credential.active && { threads: busyThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
+      rows.push({ ...base, kind: 'login', fingerprint: credential.id, label: credential.label, ...fields, ...state, ...(credential.active && { threads: providerThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
     }
     // An account that was removed is forgotten.
     const kept = Object.fromEntries(Object.entries(limited).filter(([id]) => rows.some((row) => row.id === id)))
@@ -226,9 +293,9 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
       const rows = await collect(now)
       if (!rows) return
       // Times of a check are not a change worth a report by themselves.
-      const digest = JSON.stringify(rows.map(({ checked_at: _at, ...row }) => row))
+      const digest = JSON.stringify(rows.map(toWire).map(({ read_at: _at, ...row }) => row))
       if (digest === lastSent || now - lastSentAt < REPORT_GAP_MS) return
-      const response = await fetch(`${bot.hubGateway}/hub/accounts/usage`, { method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ accounts: rows }), signal: AbortSignal.timeout(20_000) }).catch((error: Error) => error)
+      const response = await putAccounts(bot, rows)
       if (response instanceof Error || !response.ok) {
         // A hub from before this route: say it once.
         if (!missing) logger.warn(`usage report not taken: ${response instanceof Error ? response.message : response.status}`)
