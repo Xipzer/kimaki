@@ -169,6 +169,12 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   const url = second.versions.find((version: any) => version.v === 2).url as string
   expect(await (await fetch(new URL(url, hub.localUrl))).text()).toBe('<h1>Pears, counted</h1>')
 
+  // Asking him to look at what is already there adds no version, with or without the file.
+  expect(await change({ op: 'show' })).toEqual({ id: 'pear-dash', v: 2, shown: true })
+  expect(await change({ op: 'put', file: 'dash.html', show: true })).toEqual({ id: 'pear-dash', v: 2, shown: true, unchanged: true })
+  expect((await items())[0].versions).toHaveLength(2)
+  expect(await change({ op: 'show', id: 'never-published' })).toBeInstanceOf(Error)
+
   // A pasted key: refused here, whole, and the hub keeps the version it had.
   fs.writeFileSync(page, `<script>const key = "${['sk', 'ant', 'a'.repeat(32)].join('-')}"</script>`)
   const refused = await change({ op: 'put', file: 'dash.html' })

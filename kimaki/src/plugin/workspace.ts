@@ -15,7 +15,7 @@ export async function registerWorkspace(ctx: Plugin.Context) {
       'A page is one self-contained .html file (inline script and style, data inlined; it runs with no network and no access to the app): use it for a dashboard, table, chart, form or mockup instead of a long table in chat. The one thing it may load is the hub kit, by path only: /kit/v1/kit.css and /kit/v1/kit.js, never with a host.',
       'A document is .md .txt .csv .json .pdf .png .jpg .gif .webp, or audio or video.',
       'The file must be inside the session folder or the temp folder. A file or title that holds what looks like a secret is refused whole: remove the secret and publish again.',
-      'show:true (or op show) asks the person to look; it never opens anything by itself, so use it only when they must look now. op close removes the item.',
+      'show:true with put, or op show with only the id for an item already published, asks the person to look; it never opens anything by itself, so use it only when they must look now. op close removes the item.',
     ].join(' '),
     input: { type: 'object', required: ['op', 'id'], additionalProperties: false, properties: {
       op: { type: 'string', enum: ['put', 'show', 'close'] }, id: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, kind: { type: 'string', enum: ['html', 'doc'] }, show: { type: 'boolean' },
@@ -34,10 +34,11 @@ export async function registerWorkspace(ctx: Plugin.Context) {
         body: JSON.stringify({ ...args, sessionId: sessionID, callerSessionId: sessionID }),
       }).catch(() => null)
       const receipt: unknown = await res?.json().catch(() => null)
-      const body = receipt && typeof receipt === 'object' ? (receipt as { id?: unknown; v?: number; closed?: boolean; unchanged?: boolean; error?: unknown }) : null
+      const body = receipt && typeof receipt === 'object' ? (receipt as { id?: unknown; v?: number; closed?: boolean; unchanged?: boolean; shown?: boolean; error?: unknown }) : null
       if (!res?.ok || !body || typeof body.id !== 'string') return { content: typeof body?.error === 'string' ? body.error : 'Not confirmed. Retry the same call.' }
-      const { v, closed, unchanged } = body
-      return { content: closed ? `Item ${String(args['id'])} closed.` : unchanged ? `Item ${String(args['id'])} is unchanged at v${v}; nothing was sent.` : `Item ${String(args['id'])} v${v} published.` }
+      const { v, closed, unchanged, shown } = body
+      const asked = shown ? ' The person was asked to look.' : ''
+      return { content: closed ? `Item ${String(args['id'])} closed.` : unchanged || (shown && args['file'] === undefined) ? `Item ${String(args['id'])} is unchanged at v${v}; nothing was sent.${asked}` : `Item ${String(args['id'])} v${v} published.${asked}` }
     },
   }))
 }
