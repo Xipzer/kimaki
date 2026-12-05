@@ -366,6 +366,23 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
   }
 }
 
+// Like fanOutToPeers, for a caller that waits: true when a peer bot took it.
+export async function sendToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'upload', input: Record<string, unknown>, timeoutMs = 120_000): Promise<boolean> {
+  const results = await Promise.all(bot.peerDataDirs.map(async (dir) => {
+    const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
+    if (!token || !port) return false
+    const response = await fetch(`http://127.0.0.1:${port.trim()}/kimaki/${route}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(timeoutMs),
+    }).catch((error: Error) => error)
+    if (response instanceof Error || !response.ok) logger.warn(`${route} on the other chat failed: ${response instanceof Error ? response.message : response.status}`)
+    return !(response instanceof Error) && response.ok
+  }))
+  return results.includes(true)
+}
+
 // A prompt typed on the other chat was edited (text) or deleted (null): its copy here follows.
 // Discord side: the echo line. Hub side: the person's message the hub mirror holds.
 export async function followPeerPrompt(bot: HubMirror & { effects: Pick<Bot['effects'], 'editEcho'> }, { messageId, text }: { messageId: string; text: string | null }): Promise<{ followed: boolean }> {

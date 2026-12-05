@@ -317,11 +317,12 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
   }
 
   // Unlike post(), the error goes back to the agent that uploaded.
-  async function postFiles(threadId: string, files: readonly UploadFile[]): Promise<Error | string[]> {
+  async function postFiles(threadId: string, files: readonly UploadFile[], signal?: AbortSignal): Promise<Error | string[]> {
     let first = 1
     const urls: string[] = []
     for (const batch of uploadBatches(files, textLimit > DISCORD_TEXT_LIMIT ? HUB_UPLOAD_LIMITS : undefined)) {
       if (lifecycle.closed) return new DiscordError({ operation: 'upload (bot stopped)' })
+      if (signal?.aborted) return new DiscordError({ operation: 'upload (stopped: the command that asked for it ended first)' })
       const channel = await sendableChannel(threadId)
       if (!channel) return new DiscordError({ operation: `upload to thread ${threadId}` })
       const audio = batch.length === 1 && isAudio(batch[0]!.name) ? batch[0]! : null
@@ -359,7 +360,9 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
   async function runOne(threadId: string, effect: Exclude<Effect, { type: 'send' | 'footer' }>) {
     const thread = worker(threadId)
     if (effect.type === 'attachments') {
-      effect.settle(await postFiles(threadId, effect.files))
+      // Fork: the command that asked gave up while this waited its turn (a retry may already be
+      // queued behind it): posting it now would show the files twice.
+      effect.settle(effect.signal?.aborted ? new DiscordError({ operation: 'upload (not posted: the command that asked for it ended first)' }) : await postFiles(threadId, effect.files, effect.signal))
       return
     }
     if (effect.type === 'rename') {

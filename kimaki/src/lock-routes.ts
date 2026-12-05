@@ -24,7 +24,7 @@ import { RESTART_EXIT_CODE } from './lock-server.ts'
 import { abort, cancelQueuedPrompt, clearQueue, send, shell, upload } from './prompt.ts'
 import { createTask, deleteTask, editTask, runTaskNow } from './scheduler.ts'
 import * as schema from './schema.ts'
-import { fanOutToPeers, followPeerPrompt } from './mirror.ts'
+import { fanOutToPeers, followPeerPrompt, sendToPeers } from './mirror.ts'
 import { linkRemote, linkSessions, listLinks, resolveLinkTarget, unlinkSessions } from './session-links.ts'
 import { channelForDirectory, channelForSession, fork, resume, sessionCwd } from './sessions.ts'
 import { createSleep, sleepsWarm } from './sleeps.ts'
@@ -214,9 +214,8 @@ const sessionInput = <T extends z.ZodRawShape>(shape: T) => z.object({ ...sessio
 
 const sessionText = sessionInput({ text: text('text') })
 
-// Uploads the other chat already got although this chat failed to take them (route `upload`).
-const forwardedUploads = new Map<string, number>()
-const FORWARDED_UPLOAD_MS = 15 * 60_000
+// How long an upload waits for this chat once the other chat of the session has the files.
+const UPLOAD_PATIENCE_MS = Number(process.env['KIMAKI_UPLOAD_PATIENCE_MS']) || 20_000
 
 const cliAuthor = (bot: Bot) => ({ id: bot.discord.user!.id, username: 'CLI' })
 
@@ -356,19 +355,30 @@ export const lockRoutes = {
       // Fork (mirror.ts): sent by a peer Kimaki; not passed on again.
       mirrored: z.boolean().optional(),
     }, { error: 'Upload needs a session and files' }),
-    run: async (bot, { mirrored, ...input }) => {
-      const result = await upload(bot, input)
+    // Fork: each chat of a mirrored session takes the files by itself, at the same time. Before,
+    // the other chat got them only after this one had, so one unreachable service held up both,
+    // and a command that gave up left its upload queued: it posted later, beside its retries.
+    //
+    //   this chat ──┐                 both done ─▶ URLs
+    //   other chat ─┴─▶ other done, this one slow or failing ─▶ answered now, with a note
+    //   the command ended before this chat took them ─▶ not posted here
+    run: async (bot, { mirrored, ...input }, signal) => {
+      const cancel = new AbortController()
+      const gone = () => cancel.abort()
+      // A copy asked for by the other chat's bot has no command behind it that could retry: it stays queued.
+      if (!mirrored) signal.addEventListener('abort', gone, { once: true })
       const sessionId = bot.store.getState().roots[bot.store.getState().sessionThreads[input.id] ?? input.id] ?? (input.id.startsWith('ses_') ? input.id : null)
-      if (mirrored || !sessionId || (result instanceof Error && !(result instanceof DiscordError))) return result
-      // Fork: the other chat gets the files also when this one could not take them (its service
-      // unreachable), once: a retry here then does not post them there a second time.
-      const key = `${sessionId}\n${input.files.map((file) => file.path).join('\n')}`
-      const sentAt = forwardedUploads.get(key)
-      forwardedUploads.delete(key)
-      if (sentAt === undefined || Date.now() - sentAt > FORWARDED_UPLOAD_MS) {
-        fanOutToPeers(bot, 'upload', { id: sessionId, files: input.files, mirrored: true })
-        if (result instanceof Error) forwardedUploads.set(key, Date.now())
+      const local = upload(bot, input, cancel.signal)
+      const other = !mirrored && sessionId && bot.peerDataDirs.length > 0 ? sendToPeers(bot, 'upload', { id: sessionId, files: input.files, mirrored: true }) : Promise.resolve(false)
+      const slow = Symbol('slow')
+      const result = await Promise.race([local, other.then((took) => (took ? sleep(UPLOAD_PATIENCE_MS, slow, { ref: false }) : new Promise<never>(() => undefined)))])
+      const elsewhere = (why: string) => ({ uploaded: input.files.map((file) => ({ name: file.name, url: null })), note: `The files are in the other chat of this session. ${why} Do not upload them again.` })
+      if (result === slow) {
+        // Left in the queue: this chat shows them when its service answers.
+        signal.removeEventListener('abort', gone)
+        return elsewhere('This chat has not taken them yet (its service is slow or unreachable) and shows them when it answers.')
       }
+      if (result instanceof DiscordError && (await other)) return elsewhere(`This chat did not take them: ${result.message}.`)
       return result
     },
   }),

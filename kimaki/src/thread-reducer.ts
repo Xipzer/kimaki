@@ -173,7 +173,8 @@ export type Effect =
   | ThinkingEffect
   // Files from `kimaki upload-to-discord` (never from the reducer). `settle`
   // answers the waiting CLI call: the Discord URL of each file once posted, or why not.
-  | { type: 'attachments'; files: readonly UploadFile[]; settle: (result: Error | string[]) => void }
+  // `signal`: aborted when whoever asked for the upload is gone; a queued upload is then not posted.
+  | { type: 'attachments'; files: readonly UploadFile[]; settle: (result: Error | string[]) => void; signal?: AbortSignal }
   // The executor adds the git branch of `directory` and the defaults of `channelId` when it posts.
   | { type: 'footer'; channelId: string; directory: string; durationMs: number; contextTokens: number; contextLimit: number | null; model: ModelRef; agent: string | null; notify: boolean; backgroundShells: number; backgroundTasks: number }
   // Posts the messages in order; the first replies to `replyTo` when set. `echo`: holds user text, no mentions.
