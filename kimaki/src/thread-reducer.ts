@@ -63,7 +63,7 @@ import {
 import { IDLE_REPLY, splitReplies } from './plugin/coordinator.ts'
 import { closePermission, hydratePermissions, showPermission, STATUS, type PendingPermission } from './permissions.ts'
 import { closeForm, formatAnswer, hydrateForms, showForm, withAnswer, type PendingForm } from './questions.ts'
-import { cancelQueued, deliverQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, replayPeerMedia, type PendingInput } from './queue.ts'
+import { cancelQueued, deliverQueued, mergedQueued, enqueueInput, hydrateQueue, promoteQueued, queuedItems, replayPeerMedia, type PendingInput } from './queue.ts'
 
 export type Turn = {
   startedAt: number
@@ -212,6 +212,8 @@ export type KimakiEvent =
   // Discord metadata are echoed as sent from elsewhere; this one must not be.
   // TODO: pass metadata.discord to session.command once its payload accepts metadata, then drop this event.
   | { type: 'kimaki.command'; text: string; username: string; messageId: string | null; echo: string | null }
+  // Fork (idea 1): queued items folded into one prompt; their acks say so instead of "Removed from queue".
+  | { type: 'kimaki.queue.merged'; inboxIDs: readonly string[] }
   // session.command failed, so no prompt follows.
   | { type: 'kimaki.command-failed' }
   // A session found by walking parentID after a bot restart.
@@ -870,6 +872,9 @@ function applyKimaki({ draft, event, prefs, emit }: Context & { event: KimakiEve
       return
     case 'kimaki.command':
       draft.commandPending = { text: event.text, username: event.username, messageId: event.messageId, echo: event.echo }
+      return
+    case 'kimaki.queue.merged':
+      for (const inboxID of event.inboxIDs) mergedQueued({ draft, emit, inboxID })
       return
     case 'kimaki.command-failed':
       draft.commandPending = null

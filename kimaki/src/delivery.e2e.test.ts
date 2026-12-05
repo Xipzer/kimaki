@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 
 import type { BotHandle } from './main.ts'
 import { send } from './prompt.ts'
-import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitForBotMessageContaining, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
+import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForBotMessageContaining, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
 // The model answers with nothing at all: no text, no tool.
@@ -15,7 +15,9 @@ const cut: DeterministicMatcher = { id: 'cut-marker', priority: 60, when: { late
 // Who wrote it: a person, or another agent's relay with its thread's name.
 const relay: DeterministicMatcher = { id: 'relay-marker', priority: 60, when: { latestUserTextRegex: 'relay-marker[\\s\\S]*from="agent" from-thread="Relay source' }, then: { parts: textParts('relay seen as agent') } }
 const typed: DeterministicMatcher = { id: 'typed-marker', priority: 60, when: { latestUserTextRegex: 'typed-marker[\\s\\S]*from="person" />' }, then: { parts: textParts('typed seen as person') } }
-const matchers = [relay, typed, reply('waited-marker', 'waited ok'), reply('urgent-marker', 'urgent ok'), reply('relay-marker', 'relay unlabelled'), reply('typed-marker', 'typed unlabelled'), slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
+const mergedReply: DeterministicMatcher = { id: 'merge-marker', priority: 70, when: { latestUserTextRegex: '^3 queued messages, merged into one(?=[\\s\\S]*of 3: tommy \\(person\\) at \\d\\d:\\d\\d UTC ---\\nFirst plum-marker)(?=[\\s\\S]*fig-marker)(?=[\\s\\S]*of 3: CLI \\(agent from thread "Merge these[^\\n]*\\nAnd kiwi-marker)' }, then: { parts: textParts('all three merged ok') } }
+const autoReply: DeterministicMatcher = { id: 'auto-marker', priority: 70, when: { latestUserTextRegex: '^2 queued messages, merged into one(?=[\\s\\S]*lime-marker)(?=[\\s\\S]*pear-marker)' }, then: { parts: textParts('auto merged ok') } }
+const matchers = [mergedReply, autoReply, reply('plum-marker', 'plum alone'), reply('fig-marker', 'fig alone'), reply('kiwi-marker', 'kiwi alone'), reply('lime-marker', 'lime alone'), reply('pear-marker', 'pear alone'), relay, typed, reply('waited-marker', 'waited ok'), reply('urgent-marker', 'urgent ok'), reply('relay-marker', 'relay unlabelled'), reply('typed-marker', 'typed unlabelled'), slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -119,4 +121,32 @@ test('fork: another agent\'s message waits for a busy thread\'s run; with interr
   if (urgent instanceof Error) throw urgent
   await waitForBotMessageContaining({ discord: twin.discord, threadId: second.id, text: 'urgent ok' })
   expect(await twin.discord.thread(second.id).text()).not.toContain('slow-done')
+})
+
+test('fork: queued messages are merged into one prompt only when asked, or by the thread\'s auto setting', async () => {
+  const thread = await slowThread('Merge these')
+  // A relay from a session of this bot (here the thread's own: any session makes it an agent's message).
+  const source = bot.store.getState().roots[thread.id]!
+  const user = twin.discord.thread(thread.id).user(TEST_USER_ID)
+  await user.sendMessage({ content: 'First plum-marker [queue]' })
+  await user.sendMessage({ content: 'Then fig-marker [queue]' })
+  const relayed = await send(bot, { threadId: thread.id, prompt: 'And kiwi-marker', senderSessionId: source })
+  if (relayed instanceof Error) throw relayed
+  await waitFor({ label: 'three queued', check: async () => ((bot.store.getState().threads[thread.id]?.inbox.filter((i) => i.delivery === 'queue').length ?? 0) === 3 ? true : null) })
+  expect(await bot.features.queueMerge.merge(bot, thread.id)).toMatchObject({ merged: 3 })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'all three merged ok' })
+  const text = await twin.discord.thread(thread.id).text()
+  expect(text).not.toMatch(/plum alone|fig alone|kiwi alone/)
+  expect(text).toContain('Merged into one queued message')
+
+  // Auto: on in this thread, two waiting messages fold by themselves.
+  await waitForFooter({ discord: twin.discord, threadId: thread.id, count: 2 })
+  bot.features.queueMerge.setAuto(bot, thread.id, true)
+  await user.sendMessage({ content: 'Again slow-marker' })
+  await waitFor({ label: 'busy again', check: async () => (bot.store.getState().threads[thread.id]?.turn ? true : null) })
+  await user.sendMessage({ content: 'Now lime-marker [queue]' })
+  await user.sendMessage({ content: 'Also pear-marker [queue]' })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'auto merged ok' })
+  expect(await twin.discord.thread(thread.id).text()).not.toMatch(/lime alone|pear alone/)
+  bot.features.queueMerge.setAuto(bot, thread.id, false)
 })
