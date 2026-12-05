@@ -104,13 +104,13 @@ test('a wait caused by a bad login offers the login steps first', () => {
 })
 
 test('fork: a run that died on an empty account offers Resume and other models; an unavailable model offers other models', () => {
-  const models = { 'anthropic/claude-opus-5-5': { name: 'Opus' }, 'llama-5090/local-fast': { name: 'Local fast' } }
+  const models = { 'anthropic/claude-opus-5-5': { name: 'Opus' }, 'local/fast': { name: 'Local fast' } }
   const failure = { attempt: 'a7', cause: 'account' as const, text: '✗ Your credit balance is too low', message: 'Your credit balance is too low', model: 'anthropic/claude-opus-5-5' }
   const shown = failureMessage({ failure, models })
   expect(shown.content).toContain('out of credit or at its limit')
   const ids = JSON.stringify(shown.components)
   expect(ids).toContain('run-resume:a7:account')
-  expect(ids).toContain('llama-5090/local-fast')
+  expect(ids).toContain('local/fast')
   expect(ids).not.toContain('"value":"anthropic/claude-opus-5-5"')
   expect(shown.components).toHaveLength(2)
   // No other model configured: Resume alone.
