@@ -9,7 +9,7 @@ import * as errore from 'errore'
 
 import { createAgentUi } from './agent-ui.ts'
 import type { Analytics } from './analytics.ts'
-import { oc, type Bot, type WarmupTimers } from './bot.ts'
+import { HUB_TEXT_LIMIT, oc, type Bot, type WarmupTimers } from './bot.ts'
 import type { PromptSection } from './builtin-skills.ts'
 import { registerChannelSort, SORT_CHANNELS_DELAY_MS } from './channel-sort.ts'
 import { openDb } from './db.ts'
@@ -39,7 +39,6 @@ import { installDnsCache } from './dns-cache.ts'
 import { startAccountUsage } from './account-usage.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
-const HUB_TEXT_LIMIT = 1_000_000
 import { channelDefaults, createPluginWait, refreshCliContext } from './sessions.ts'
 import { createInteractionRegistry, registerSlashCommands } from './slash-commands.ts'
 import { createSleepLock } from './sleeps.ts'

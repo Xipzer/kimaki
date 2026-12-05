@@ -50,6 +50,9 @@ export type ModelChoice = { providerID: string; id: string; variant: string | nu
 
 // Operations of feature-owned state that non-interaction code needs. Wizard
 // and form state is only reachable from the slash registry (slash-commands.ts).
+// Fork: the longest message a Vocorum hub is sent in one piece (it has no limit of its own; Discord's is 2000).
+export const HUB_TEXT_LIMIT = 1_000_000
+
 export type BotFeatures = {
   withSleepLock: SleepLock
   waitForPlugin: PluginWait
