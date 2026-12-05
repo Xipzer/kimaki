@@ -8,6 +8,7 @@ import { tsImport } from 'tsx/esm/api'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 import type { BotHandle } from './main.ts'
+import { runLockRoute } from './lock-routes.ts'
 import { scriptedTurn, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, tempDataDir, textParts, waitFor, warmUp, type OpencodeTestServer } from './test/harness.ts'
 
 const source = process.env['VOCORUM_BOARD_TEST_SOURCE']
@@ -136,6 +137,12 @@ test.skipIf(!source)('thread names: first titles from before the hub kept them, 
   expect(await putThreadMeta(bot!, thread, { role_line: 'Counts   the crates' })).toMatchObject({ role_line: 'Counts the crates' })
   expect((await state()).role_line).toBe('Counts the crates')
   expect(await putThreadMeta(bot!, thread, { role_line: null })).toMatchObject({ role_line: null })
+
+  // A role typed on a device (not through the bot) shows in the bot's directory of agents.
+  await owner.json(`/client/channels/${thread}`, { method: 'PATCH', json: { role_line: 'Counts crates for the shop' } })
+  const listed = (await runLockRoute(bot!, { route: 'agents.list', input: {}, signal: new AbortController().signal })) as { data: { agents: Array<{ thread: string; role: string | null; url: string | null }> } }
+  expect(listed.data.agents.find((agent) => agent.thread === thread)).toMatchObject({ role: 'Counts crates for the shop', url: null })
+  await owner.json(`/client/channels/${thread}`, { method: 'PATCH', json: { role_line: null } })
 
   await markRoutineThread(bot!, thread)
   await waitFor({ label: 'routine lifecycle', timeout: 15_000, check: async () => (await state()).lifecycle === 'routine' || null })
