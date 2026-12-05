@@ -10,6 +10,7 @@ import { wrapJsonSchema, type Goke } from 'goke'
 
 import { parseDuration } from '../duration.ts'
 import { callBot } from '../lock-server.ts'
+import { stripTurnContext } from '../system-prompt.ts'
 import { OpenCodeError } from '../errors.ts'
 import { editorsForFile, loadFileEditEvents } from '../file-edit-log.ts'
 import { allMessages, allSessions, readSessionMarkdown, sessionActivity, sessionEventsFile, syncTranscripts, transcriptsDir } from '../session-events.ts'
@@ -234,7 +235,13 @@ export function registerSessionActionCommands(cli: Goke) {
       .option('--data-dir <path>', DATA_DIR_HELP)
       .option('-s, --session <id>', SESSION_HELP)
       .option('--json', 'Output as JSON')
-      .action(async (options) => action({ route: `queue.${name}`, dataDir: options.dataDir, input: targetOrEnv(options.session) }))
+      .action(async (options) => {
+        if (name === 'clear' || options.json) return action({ route: `queue.${name}`, dataDir: options.dataDir, input: targetOrEnv(options.session) })
+        // Fork: one line per waiting prompt, in the order they run, instead of OpenCode's raw items.
+        const result = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'queue.list', input: targetOrEnv(options.session) })
+        if (result instanceof Error) fail(result)
+        process.stdout.write(queueLines(result.data as readonly unknown[], Date.now()))
+      })
   }
 
   cli.command('session command <name> [...args]', 'Run an OpenCode command, skill, or MCP prompt')
@@ -306,4 +313,20 @@ export function registerSessionHistoryCommands(cli: Goke) {
     .action(async (directory, options) => {
       await action({ route: 'session.cwd', dataDir: options.dataDir, input: { ...targetOrEnv(options.session), directory } })
     })
+}
+
+// `session queue list`: position, who sent it, how long it has waited, the start of its text, and the id to remove it with.
+export function queueLines(items: readonly unknown[], now: number): string {
+  if (items.length === 0) return 'Nothing is queued.\n'
+  const age = (ms: number) => (ms < 60_000 ? `${Math.max(0, Math.round(ms / 1000))}s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`)
+  const lines = items.map((raw, index) => {
+    const item = (raw ?? {}) as { id?: unknown; time?: { created?: unknown }; payload?: { text?: unknown; files?: unknown; metadata?: Record<string, unknown> } }
+    const discord = item.payload?.metadata?.['discord']
+    const who = discord && typeof discord === 'object' && typeof (discord as Record<string, unknown>)['username'] === 'string' ? String((discord as Record<string, unknown>)['username']) : 'cli or routine'
+    const text = typeof item.payload?.text === 'string' ? stripTurnContext(item.payload.text).replace(/\s+/g, ' ').trim() : ''
+    const files = Array.isArray(item.payload?.files) && item.payload.files.length > 0 ? ` (+${item.payload.files.length} file${item.payload.files.length === 1 ? '' : 's'})` : ''
+    const waited = typeof item.time?.created === 'number' ? `, ${age(now - item.time.created)} ago` : ''
+    return `${index + 1}. ${who}${waited}: ${text.length > 100 ? `${text.slice(0, 99)}…` : text || '(no text)'}${files}\n   remove: kimaki session queue remove ${String(item.id)}`
+  })
+  return `${lines.join('\n')}\n`
 }
