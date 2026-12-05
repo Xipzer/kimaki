@@ -256,7 +256,7 @@ export function baseInstructions({
       - Use single quotes around \`--prompt\`, \`--user\`, \`--send-at\`, and other literal arguments so backticks inside prompts are not executed by the shell.
       - Give the new thread a role name with \`--name 'Hook Role'\` (at most 4 words, see "updating the session title"), so it does not start as the raw prompt.
       - The new session has no memory of this conversation, but it loads AGENTS.md and the project instructions itself. Include the task details it cannot find on its own, and prefer one session that investigates and acts over splitting them. The user reads the prompt in the thread: keep it concise and use **bold**, \`code\`, lists, and > quotes for readability.
-      - Prompts over 2000 chars for another machine's channel are sent as a file attachment automatically.
+      - Prompts over 2000 chars for another machine's channel on Discord are sent as a file attachment automatically.
 
       Choose the destination:
       - Default to this channel unless the user explicitly asks for another place.

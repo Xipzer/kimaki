@@ -35,21 +35,23 @@ export function promptFilePath(file: { uri: string }): string {
 
 // The envelope message of one remote send. An attachment is a Buffer or a local
 // file path; the prompt file goes first, because the receiver reads the first attachment.
-export function remoteEnvelope(input: SendInput) {
+// `limit`: the longest message the chat it goes to takes (Discord: 2000; a Vocorum hub takes the
+// prompt whole, so nobody there reads a cut-off prompt with a file under it).
+export function remoteEnvelope(input: SendInput, limit = 2000) {
   const reserved = reservedBoardFile(input.files)
   if (reserved) return reserved
   const requestId = crypto.randomBytes(8).toString('hex')
   // A session of this machine means nothing to the receiving bot.
   const { files, prompt, senderSessionId: _sender, ...options } = input
   // A prompt over the message limit travels as an attachment; the content keeps a preview.
-  const long = prompt.length > 2000
+  const long = prompt.length > limit
   const footer = `${REMOTE_SEND_PREFIX}${JSON.stringify({ requestId, options, ...(long && { promptFile: REMOTE_PROMPT_FILE }) })}`
   if (footer.length > 2048) return new ConfigError({ reason: 'Remote send options exceed the Discord embed limit. Send fewer options.' })
   const attachments: Array<{ name: string; attachment: Buffer | string }> = [
     ...(long ? [{ name: REMOTE_PROMPT_FILE, attachment: Buffer.from(prompt) }] : []),
     ...(files ?? []).map((file) => ({ name: file.name, attachment: promptFilePath(file) })),
   ]
-  return { requestId, content: long ? `${prompt.slice(0, 1990)}…` : prompt, footer, attachments }
+  return { requestId, content: long ? `${prompt.slice(0, limit - 10)}…` : prompt, footer, attachments }
 }
 
 // null: not the answer to this request. Error: the owning bot reported a failure.
