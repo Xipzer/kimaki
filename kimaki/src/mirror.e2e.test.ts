@@ -181,7 +181,7 @@ test('fork: a thread renamed on Discord is passed to the other chat\'s bot, whic
 
     // The hub-side bot's part: that channel goes to the hub's mirror, with the bot's credential.
     expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'machine:secret' }, told.body.channel)).toEqual({ mirrored: true })
-    expect(calls.at(-1)).toMatchObject({ url: `PUT /hub/mirror/channels/${discordThread}`, auth: 'Bot machine:secret', body: { name: 'Shop Graphics Orders', type: 11 } })
+    expect(calls.at(-1)).toMatchObject({ url: `PUT /hub/mirror/channels/${discordThread}?known=1`, auth: 'Bot machine:secret', body: { name: 'Shop Graphics Orders', type: 11 } })
     // A bot that is not on a hub, or a channel without an id: nothing is sent.
     expect(await mirrorChannel({ hubUrl: null, token: 'x' }, told.body.channel)).toEqual({ mirrored: false })
     expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'x' }, { id: '../admin', name: 'x' })).toEqual({ mirrored: false })
