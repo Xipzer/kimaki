@@ -4,7 +4,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { expect, test } from 'vitest'
 
-import { createCachedLookup, installDnsCache } from './dns-cache.ts'
+import { backupServers, createCachedLookup, installDnsCache, withBackup } from './dns-cache.ts'
 import { neverLeft } from './effects.ts'
 
 const A = [{ address: '203.0.113.7', family: 4 }]
@@ -107,4 +107,27 @@ test('only a send that never left the machine is tried again', () => {
   expect(neverLeft(Object.assign(new Error('Missing Permissions'), { code: 50013 as unknown as string }))).toBe(false)
   expect(neverLeft(new Error('other side closed'))).toBe(false)
   expect(neverLeft(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))).toBe(false)
+})
+
+test('a slow or failing machine resolver: a public name is answered by the backup resolver, a tailnet name is not', async () => {
+  const A = [{ address: '162.159.137.232', family: 4 }]
+  const B = [{ address: '1.2.3.4', family: 4 }]
+  const asked: string[] = []
+  const stall = () => new Promise<never>(() => undefined)
+  const lookup = withBackup(async (host) => (host === 'ok.example.com' ? A : stall()), async (host) => { asked.push(host); return B }, { afterMs: 20 })
+  expect(await lookup('ok.example.com', { all: true })).toEqual(A)
+  expect(await lookup('discord.com', { all: true })).toEqual(B)
+  // A machine resolver that fails outright: the backup at once.
+  const failing = withBackup(async () => { throw Object.assign(new Error('EAI_AGAIN'), { code: 'EAI_AGAIN' }) }, async () => B, { afterMs: 10_000 })
+  expect(await failing('cdn.discordapp.com', { all: true })).toEqual(B)
+  // Tailnet and single-label names never leave the machine's resolver.
+  const tailnet = withBackup(async () => A, async (host) => { asked.push(host); return B }, { afterMs: 1 })
+  expect(await tailnet('printer.tail1234.ts.net', { all: true })).toEqual(A)
+  expect(asked).toEqual(['discord.com'])
+  // Both fail: the machine's error.
+  const none = withBackup(async () => { throw new Error('EAI_AGAIN') }, async () => [], { afterMs: 1 })
+  await expect(none('gone.example.com', { all: true })).rejects.toThrow()
+  expect(backupServers(undefined)).toEqual(['1.1.1.1', '8.8.8.8'])
+  expect(backupServers('9.9.9.9, nonsense')).toEqual(['9.9.9.9'])
+  expect(backupServers('off')).toEqual([])
 })

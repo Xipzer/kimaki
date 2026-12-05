@@ -10,7 +10,9 @@
 //                      slow or failing      ─▶ the last answer of the past day, if there is one
 //                                              (the lookup carries on and refreshes it)
 //
-// A name never seen before still waits for the resolver: there is nothing to fall back on.
+// A name never seen before (or past a day) asks a backup resolver when the machine's has not
+// answered in 1.5 s: public resolvers by default, KIMAKI_BACKUP_DNS=<ip,ip> to choose, =off for none.
+// Only public names go there: tailnet, local and single-label names stay with the machine's resolver.
 
 import dns from 'node:dns'
 import net from 'node:net'
@@ -65,6 +67,69 @@ export function createCachedLookup({
   }
 }
 
+const BACKUP_AFTER_MS = 1_500
+const DEFAULT_BACKUP = ['1.1.1.1', '8.8.8.8']
+
+export function backupServers(setting: string | undefined): string[] {
+  if (setting?.trim().toLowerCase() === 'off') return []
+  const listed = (setting ?? '').split(',').map((part) => part.trim()).filter((part) => net.isIP(part))
+  return listed.length > 0 ? listed : DEFAULT_BACKUP
+}
+
+const isPublicName = (hostname: string) => hostname.includes('.') && !/\.(ts\.net|local|localhost|lan|internal|home\.arpa|arpa)\.?$/i.test(hostname)
+
+// The machine's lookup, and when it is slow or fails, the backup resolver's answer for a public name.
+export function withBackup(
+  system: RealLookup,
+  backup: ((hostname: string, family: number | undefined) => Promise<Address[]>) | null,
+  { afterMs = BACKUP_AFTER_MS, onBackup = () => undefined }: { afterMs?: number; onBackup?: (hostname: string) => void } = {},
+): RealLookup {
+  if (!backup) return system
+  return (hostname, options) => {
+    const first = system(hostname, options)
+    if (!isPublicName(hostname)) return first
+    return new Promise<Address[]>((settle, reject) => {
+      let done = false
+      let failures = 0
+      const fail = (error: unknown) => {
+        if (++failures === 2 && !done) reject(error)
+      }
+      const take = (addresses: Address[]) => {
+        if (done) return
+        if (addresses.length === 0) return fail(Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND', hostname }))
+        done = true
+        clearTimeout(timer)
+        settle(addresses)
+      }
+      const ask = () => {
+        if (done || asked) return
+        asked = true
+        onBackup(hostname)
+        backup(hostname, options.family).then(take, fail)
+      }
+      let asked = false
+      const timer = setTimeout(ask, afterMs)
+      timer.unref?.()
+      first.then(take, (error: unknown) => {
+        fail(error)
+        clearTimeout(timer)
+        ask()
+      })
+    })
+  }
+}
+
+function publicResolver(servers: readonly string[]) {
+  if (servers.length === 0) return null
+  const resolver = new dns.promises.Resolver({ timeout: 2_000, tries: 1 })
+  resolver.setServers([...servers])
+  return async (hostname: string, family: number | undefined): Promise<Address[]> => {
+    const want = (kind: 4 | 6) => (kind === 4 ? resolver.resolve4(hostname) : resolver.resolve6(hostname)).then((addresses) => addresses.map((address) => ({ address, family: kind })), () => [] as Address[])
+    const found = family === 4 || family === 6 ? await want(family) : (await Promise.all([want(4), want(6)])).flat()
+    return found
+  }
+}
+
 let installed = false
 
 // Replaces `dns.lookup` for this process: Node's sockets, and so discord.js, its gateway and fetch,
@@ -74,8 +139,17 @@ export function installDnsCache({ log }: { log: (line: string) => void }): void 
   installed = true
   const original = dns.lookup
   const said = new Map<string, number>()
+  const servers = backupServers(process.env['KIMAKI_BACKUP_DNS'])
+  const told = new Map<string, number>()
+  const system: RealLookup = (hostname, options) => new Promise((settle, reject) => original(hostname, options, (error, addresses) => (error ? reject(error) : settle(addresses))))
   const resolve = createCachedLookup({
-    lookup: (hostname, options) => new Promise((settle, reject) => original(hostname, options, (error, addresses) => (error ? reject(error) : settle(addresses)))),
+    lookup: withBackup(system, publicResolver(servers), {
+      onBackup: (hostname) => {
+        if (Date.now() - (told.get(hostname) ?? 0) < 60_000) return
+        told.set(hostname, Date.now())
+        log(`the resolver was slow for ${hostname}: asking the backup resolver (${servers.join(', ')})`)
+      },
+    }),
     onStale: (hostname, why) => {
       // Once a minute per name: a stall touches every request.
       if (Date.now() - (said.get(hostname) ?? 0) < 60_000) return
