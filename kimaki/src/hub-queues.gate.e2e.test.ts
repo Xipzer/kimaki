@@ -24,6 +24,14 @@ beforeAll(async () => {
   if (!source) return
   const { startTestHub, pairedDevice } = await tsImport(pathToFileURL(path.join(source, 'tests/helpers.ts')).href, import.meta.url)
   temp = await startTestHub({ extensions: [] })
+  // With a private address, as the live hub has: Workspace sites need one (a port each from its range).
+  const { initHub } = await tsImport(pathToFileURL(path.join(source, 'src/config.ts')).href, import.meta.url)
+  const { Hub } = await tsImport(pathToFileURL(path.join(source, 'src/hub.ts')).href, import.meta.url)
+  await temp.hub.stop()
+  const siteFirst = 47_000 + Math.floor(Math.random() * 400) * 2
+  temp.config = initHub(temp.paths, { privateListener: { address: '127.0.0.1', port: 0, httpPort: null, names: ['hub.home.arpa'], allowedCidrs: ['127.0.0.0/8'], sitePorts: [siteFirst, siteFirst + 2] } })
+  temp.hub = new Hub({ paths: temp.paths, config: temp.config, port: 0, webDir: `${temp.paths.root}/web`, extensions: [] })
+  await temp.hub.start()
   const { hub, config } = temp
   const cred = await hub.store.addBot(machine); await hub.reload()
   owner = await pairedDevice(hub)
@@ -203,6 +211,19 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
 
   expect(await change({ op: 'close' })).toEqual({ id: 'pear-dash', closed: true })
   expect(Object.keys(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sent.json'), 'utf8')))).toEqual([`${thread}/pear-notes`])
+
+  // A live site: published by port, listed for the machine with its link; Kimaki's own ports are refused.
+  const site = await change({ op: 'site', id: 'pear-shop', port: 45173, path: '/shop', title: 'Pear shop' })
+  expect(site).toMatchObject({ id: 'pear-shop', url: expect.stringMatching(/^https:\/\/[^/]+:\d+\/shop$/) })
+  const listed = (await bot!.features.items.list(bot!)) as { items: any[] }
+  expect(listed.items.find((item) => item.id === 'pear-shop')).toMatchObject({ thread, kind: 'site', title: 'Pear shop', site: { port: 45173, path: '/shop', url: (site as any).url } })
+  expect(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sites.json'), 'utf8'))).toEqual({ [`${thread}/pear-shop`]: 45173 })
+  const lockPort = Number(fs.readFileSync(path.join(bot!.dataDir, 'lock-port'), 'utf8'))
+  expect(await change({ op: 'site', id: 'pear-bad', port: lockPort })).toBeInstanceOf(Error)
+  // Again on a new port: the same link.
+  expect(await change({ op: 'site', id: 'pear-shop', port: 45174 })).toMatchObject({ url: (site as any).url.replace('/shop', '/') })
+  expect(await change({ op: 'close', id: 'pear-shop' })).toEqual({ id: 'pear-shop', closed: true })
+  expect(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sites.json'), 'utf8'))).toEqual({})
 
   // Bound to its file: each save is the next version by itself, with no call from the agent.
   const boundFile = path.join(bot!.dataDir, 'workspace-bound.json')
