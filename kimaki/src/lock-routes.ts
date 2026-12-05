@@ -341,6 +341,7 @@ export const lockRoutes = {
   // Fork (workspace-items.ts): publish, show or close a Workspace item of a session thread.
   workspace: route({ input: itemInput, run: (bot, input) => bot.features.items.change(bot, input) }),
   'workspace.copy': route({ input: itemInput, run: (bot, input) => bot.features.items.copy(bot, input) }),
+  'workspace.list': route({ input: z.object({}).strict(), run: (bot) => bot.features.items.list(bot) }),
   'panel.pull': route({ input: z.object({ sessionId: text('sessionId') }).strict(), run: (bot, { sessionId }) => bot.features.boards.pull(bot, sessionId) }),
   'panel.choose': route({ input: chooseInput, run: (bot, input) => bot.features.boards.choose(bot, input) }),
   'panel.copy': route({ input: z.object({ sessionId: text('sessionId') }).strict(), run: (bot, { sessionId }) => bot.features.boards.copy(bot, sessionId) }),
