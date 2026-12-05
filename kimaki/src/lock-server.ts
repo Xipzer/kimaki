@@ -229,7 +229,9 @@ export async function callBot<N extends LockRouteName>({ dataDir, route, input, 
   const token = await fs.promises.readFile(path.join(dataDir, 'lock-token'), 'utf8')
     .catch((cause) => new BotNotRunningError({ cause }))
   if (token instanceof Error) return token
-  const port = Number(process.env['KIMAKI_LOCK_PORT'] || DEFAULT_LOCK_PORT)
+  // Fork: the port of the bot that wrote this token (a second bot, e.g. `--data-dir ~/.vocorum/kimaki-data`, has its own).
+  const saved = await fs.promises.readFile(path.join(dataDir, 'lock-port'), 'utf8').then((text) => text.trim(), () => '')
+  const port = Number(/^\d{1,5}$/.test(saved) ? saved : process.env['KIMAKI_LOCK_PORT'] || DEFAULT_LOCK_PORT)
   const response = await fetch(`http://127.0.0.1:${port}/kimaki/${route}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify(input), signal: signal ?? AbortSignal.timeout(30_000),
