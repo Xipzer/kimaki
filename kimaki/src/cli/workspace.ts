@@ -10,6 +10,8 @@ export function registerWorkspaceCommand(cli: Goke) {
     .option('--title <title>', 'Title shown for the item (kept from the last version when left out)')
     .option('--kind <kind>', 'html (one self-contained page) or doc; taken from the file name when left out')
     .option('--show', 'With put: also ask the reader to look. It never opens anything by itself')
+    .option('--bind', 'With put: publish the file again after each save (ten quiet seconds). --unbind stops it')
+    .option('--unbind', 'With put: stop publishing on save')
     .action(async (operation, id, file, options) => {
       if (operation !== 'put' && operation !== 'show' && operation !== 'close') fail(new Error('Use workspace put|show|close.'))
       if (operation === 'put' && !file) fail(new Error('workspace put needs the file.'))
@@ -21,7 +23,7 @@ export function registerWorkspaceCommand(cli: Goke) {
         callerSessionId: process.env['OPENCODE_SESSION_ID'] || undefined,
         op: operation as 'put' | 'show' | 'close',
         id: String(id),
-        ...(operation !== 'close' && { ...(file && { file: String(file) }), ...(options.title && { title: String(options.title) }), ...(options.kind && { kind: options.kind as 'html' | 'doc' }), ...(options.show && { show: true }) }),
+        ...(operation !== 'close' && { ...(file && { file: String(file) }), ...(options.title && { title: String(options.title) }), ...(options.kind && { kind: options.kind as 'html' | 'doc' }), ...(options.show && { show: true }), ...(operation === 'put' && (options.bind || options.unbind) && { bind: !options.unbind }) }),
       }
       const result = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'workspace', input })
       if (result instanceof Error) fail(result)
