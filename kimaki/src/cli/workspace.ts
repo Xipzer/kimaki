@@ -12,7 +12,7 @@ export function registerWorkspaceCommand(cli: Goke) {
     .option('--show', 'With put: also ask the reader to look. It never opens anything by itself')
     .action(async (operation, id, file, options) => {
       if (operation !== 'put' && operation !== 'show' && operation !== 'close') fail(new Error('Use workspace put|show|close.'))
-      if (operation !== 'close' && !file) fail(new Error(`workspace ${operation} needs the file.`))
+      if (operation === 'put' && !file) fail(new Error('workspace put needs the file.'))
       if (options.kind !== undefined && options.kind !== 'html' && options.kind !== 'doc') fail(new Error('--kind is html or doc.'))
       const target = targetOrEnv(options.session)
       if (!target.threadId && !target.sessionId) fail(new Error('Pass --session <root session or thread> outside an agent shell.'))
@@ -21,7 +21,7 @@ export function registerWorkspaceCommand(cli: Goke) {
         callerSessionId: process.env['OPENCODE_SESSION_ID'] || undefined,
         op: operation as 'put' | 'show' | 'close',
         id: String(id),
-        ...(operation !== 'close' && { file: String(file), ...(options.title && { title: String(options.title) }), ...(options.kind && { kind: options.kind as 'html' | 'doc' }), ...(options.show && { show: true }) }),
+        ...(operation !== 'close' && { ...(file && { file: String(file) }), ...(options.title && { title: String(options.title) }), ...(options.kind && { kind: options.kind as 'html' | 'doc' }), ...(options.show && { show: true }) }),
       }
       const result = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'workspace', input })
       if (result instanceof Error) fail(result)
