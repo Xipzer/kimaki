@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { wrapJsonSchema, type Goke } from 'goke'
 
 import { parseDuration } from '../duration.ts'
+import { callBot } from '../lock-server.ts'
 import { OpenCodeError } from '../errors.ts'
 import { editorsForFile, loadFileEditEvents } from '../file-edit-log.ts'
 import { allMessages, allSessions, readSessionMarkdown, sessionActivity, sessionEventsFile, syncTranscripts, transcriptsDir } from '../session-events.ts'
@@ -176,6 +177,16 @@ export function registerSessionActionCommands(cli: Goke) {
     .option('-s, --session <id>', SESSION_HELP)
     .option('--clear', 'Remove the role line')
     .action(async (text, options) => action({ route: 'session.role', dataDir: options.dataDir, input: { ...(text && { text: String(text) }), ...(options.clear && { clear: true }), ...targetOrEnv(options.session) } }))
+
+  cli.command('agents list', 'List the agents (session threads) this machine runs: name, role, status, context size')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('--all', 'Also threads that are archived')
+    .option('--json', 'Output as JSON')
+    .action(async (options) => {
+      const result = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'agents.list', input: { ...(options.all && { all: true }) } })
+      if (result instanceof Error) fail(result)
+      printRows({ json: options.json, rows: result.data.agents, line: (row) => `${row.thread} ${row.status} ${row.lifecycle} ${row.contextTokens ?? '-'} ${row.name}${row.role ? ` | ${row.role}` : ''}` })
+    })
 
   cli.command('hub titles', 'Give a Vocorum hub the first titles of threads renamed before it kept titles (dry run unless --send)')
     .option('--data-dir <path>', DATA_DIR_HELP)

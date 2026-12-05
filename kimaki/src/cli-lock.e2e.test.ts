@@ -189,6 +189,11 @@ test('CLI help documents the supported P7 commands', async () => {
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         --clear                         Remove the role line
 
+      agents list                       List the agents (session threads) this machine runs: name, role, status, context size
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        --all                           Also threads that are archived
+        --json                          Output as JSON
+
       hub titles                        Give a Vocorum hub the first titles of threads renamed before it kept titles (dry run unless --send)
         --data-dir <path>               Data directory (default: ~/.kimaki)
         --send                          Send them (the hub adds a title only when it is older than every title it has)
