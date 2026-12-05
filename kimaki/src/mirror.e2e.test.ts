@@ -2,9 +2,15 @@
 // like Discord and a Vocorum hub on one machine. Here both are in one twin guild,
 // each with its own project channel for the same directory.
 import fs from 'node:fs'
-import { afterAll, beforeAll, expect, test } from 'vitest'
+import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+
+// Before the bot code loads: how long an upload waits for one chat once the other has the files.
+vi.hoisted(() => { process.env['KIMAKI_UPLOAD_PATIENCE_MS'] = '400' })
 
 import type { BotHandle } from './main.ts'
+import { runLockRoute } from './lock-routes.ts'
 import { send } from './prompt.ts'
 import { TEST_USER_ID, slowTextMatcher, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
@@ -88,6 +94,50 @@ test('fork: a new session title is taken by the thread of each chat, whichever s
   await (await server.client()).session.update({ sessionID: sessionId, title: 'Shop Backend Manager' })
   await (await server.client()).session.update({ sessionID: sessionId, title: 'Shop Frontend Manager' })
   await waitFor({ label: 'both threads renamed again', timeout: 15_000, check: async () => ((await names()).every((name) => name === 'Shop Frontend Manager') ? true : null) })
+})
+
+test('fork: an upload goes to both chats at once; a slow chat does not hold the command, and an abandoned upload is never posted late', async () => {
+  const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
+  const hubThread = threadOf(hub, sessionId)!
+  const file = (name: string) => { const target = path.join(dataDiscord, name); fs.writeFileSync(target, `contents of ${name}`); return { path: target, name } }
+  const copies = async (threadId: string, name: string) => (await twin.discord.thread(threadId).getMessages()).filter((message) => JSON.stringify(message).includes(name)).length
+  const call = (name: string, signal = new AbortController().signal) => runLockRoute(discord, { route: 'upload', input: { id: sessionId, files: [file(name)] }, signal })
+
+  // Both services answer: the command gets this chat's URLs, and each chat shows the file once.
+  const both = await call('both-chats.txt')
+  expect(both).toMatchObject({ data: { uploaded: [{ name: 'both-chats.txt' }] } })
+  expect(both).not.toHaveProperty('data.note')
+  await waitFor({ label: 'the file on the other chat', check: async () => ((await copies(hubThread, 'both-chats.txt')) === 1 ? true : null) })
+  expect(await copies(discordThread, 'both-chats.txt')).toBe(1)
+
+  // This chat's service does not answer: its uploads wait in the thread's queue.
+  const realRun = discord.effects.run
+  const held: Array<() => void> = []
+  discord.effects.run = (threadId, effects) => (effects.some((effect) => effect.type === 'attachments') ? void held.push(() => realRun(threadId, effects)) : realRun(threadId, effects))
+  try {
+    const started = Date.now()
+    const answered = await call('slow-chat.txt')
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(answered).toMatchObject({ data: { uploaded: [{ name: 'slow-chat.txt', url: null }], note: expect.stringContaining('Do not upload them again') } })
+    expect(await copies(hubThread, 'slow-chat.txt')).toBe(1)
+    expect(await copies(discordThread, 'slow-chat.txt')).toBe(0)
+
+    // The command gives up (killed, or its time ran out) while its upload still waits here.
+    const command = new AbortController()
+    const abandoned = call('abandoned.txt', command.signal)
+    await waitFor({ label: 'the upload queued', check: async () => (held.length === 2 ? true : null) })
+    command.abort()
+    await abandoned
+  } finally {
+    discord.effects.run = realRun
+  }
+  // The service answers again: the first file arrives here once; the abandoned one is not posted late.
+  held.splice(0).forEach((release) => release())
+  await waitFor({ label: 'the held file on this chat', check: async () => ((await copies(discordThread, 'slow-chat.txt')) === 1 ? true : null) })
+  await sleep(500)
+  expect(await copies(discordThread, 'abandoned.txt')).toBe(0)
+  expect(await copies(hubThread, 'slow-chat.txt')).toBe(1)
+  expect(await copies(hubThread, 'abandoned.txt')).toBe(1)
 })
 
 test('prompts queued on Discord while the session is busy (typed and from the CLI) show in the hub', async () => {
