@@ -412,7 +412,8 @@ test('a run the user prompts in a worker thread: a silent prompt note, then a sh
   const notes = await waitFor({
     label: 'notes of the steered run',
     check: async () => {
-      const messages = await client.message.list({ sessionID: root, order: 'desc', limit: 30 })
+      // Fork: 60, not 30. Linked sessions add a context message per new link, which pushed the first notes out of the window.
+      const messages = await client.message.list({ sessionID: root, order: 'desc', limit: 60 })
       const texts = [...messages.data].reverse().flatMap((message) => (message.type === 'synthetic' && message.text.includes(worker.id) ? [message.text] : []))
       return texts.some((text) => text.startsWith('<session-finished')) ? texts : null
     },
