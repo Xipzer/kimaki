@@ -7,7 +7,9 @@ import type { BotHandle } from './main.ts'
 import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitForBotMessageContaining, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok')]
+// The model answers with nothing at all: no text, no tool.
+const silent: DeterministicMatcher = { id: 'silent-marker', priority: 50, when: { latestUserTextIncludes: 'silent-marker' }, then: { parts: [{ type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }] } }
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent]
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -61,4 +63,13 @@ test('delivery "fork" answers in a new thread while the run goes on', async () =
   await waitForBotMessageContaining({ discord: twin.discord, threadId: fork.id, text: 'forked ok' })
   await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'slow-done' })
   expect(await twin.discord.thread(thread.id).text()).toContain('Session forked!')
+})
+
+test('fork: a turn that ends with nothing shown says so once', async () => {
+  const thread = await slowThread('Quiet')
+  await waitForFooter({ discord: twin.discord, threadId: thread.id })
+  await twin.discord.thread(thread.id).user(TEST_USER_ID).sendMessage({ content: 'Anything? silent-marker' })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'without a reply' })
+  const said = (await twin.discord.thread(thread.id).getMessages()).filter((message) => message.content?.includes('The agent ended this turn without a reply.'))
+  expect(said).toHaveLength(1)
 })
