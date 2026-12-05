@@ -20,7 +20,7 @@ import { createIngress } from './ingress.ts'
 import { runLockRoute } from './lock-routes.ts'
 import { installShim, type LockServer } from './lock-server.ts'
 import { hubBaseUrl, syncHubIcons } from './hub-icons.ts'
-import { adoptPeerSession, mirrorPrompt, syncPeerChannels, watchHubStatus, watchPeerRoutines } from './mirror.ts'
+import { adoptPeerSession, mirrorPrompt, syncPeerChannels, watchHubStatus, watchPeerRoutines, watchRenames } from './mirror.ts'
 import type { ThreadEvent } from './thread-reducer.ts'
 import { createLogger } from './logger.ts'
 import { createCoordinatorNotes } from './coordinator.ts'
@@ -287,6 +287,9 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   // Before login: gateway-proxy replays missed messages right after READY.
   ingress.register(bot)
   const stopLogins = startLoginKeepalive(bot)
+  // Fork (mirror.ts): a rename on Discord reaches the hub.
+  const stopRenames = watchRenames(bot)
+  cleanup.defer(async () => stopRenames())
   // Fork (account-usage.ts): what each login and key has left, for the hub's Usage page.
   const stopUsage = startAccountUsage(bot)
   cleanup.defer(async () => stopUsage())
