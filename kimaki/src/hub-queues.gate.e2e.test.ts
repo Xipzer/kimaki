@@ -8,7 +8,7 @@ import { tsImport } from 'tsx/esm/api'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 import type { BotHandle } from './main.ts'
-import { seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, tempDataDir, textParts, waitFor, warmUp, type OpencodeTestServer } from './test/harness.ts'
+import { scriptedTurn, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, tempDataDir, textParts, waitFor, warmUp, type OpencodeTestServer } from './test/harness.ts'
 
 const source = process.env['VOCORUM_BOARD_TEST_SOURCE']
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
@@ -139,4 +139,51 @@ test.skipIf(!source)('thread names: first titles from before the hub kept them, 
 
   await markRoutineThread(bot!, thread)
   await waitFor({ label: 'routine lifecycle', timeout: 15_000, check: async () => (await state()).lifecycle === 'routine' || null })
+}, 120_000)
+
+test.skipIf(!source)('workspace items: a page is published, gets a version only when it changes, is refused with a secret, and is closed', async () => {
+  const { hub } = temp
+  await owner.json('/client/channels/300000000000000002/messages', { method: 'POST', json: { content: 'Chart the pears pear-marker' } })
+  const thread = (await waitFor({ label: 'pear thread', timeout: 20_000, check: async () => (await hub.twin.prisma.channel.findFirst({ where: { parentId: '300000000000000002', type: 11, name: 'Chart the pears pear-marker' } })) })).id as string
+  await waitFor({ label: 'pear reply', timeout: 30_000, check: async () => (await hub.twin.prisma.message.findFirst({ where: { channelId: thread, content: { contains: 'pear ok' } } })) })
+  const page = path.join(server.projectDirectory, 'dash.html')
+  const items = async () => ((await owner.json(`/client/threads/${thread}/workspace`)) as { items: any[] }).items
+  const change = (input: Record<string, unknown>) => bot!.features.items.change(bot!, { id: 'pear-dash', threadId: thread, ...input } as never)
+
+  fs.writeFileSync(page, '<h1>Pears</h1>')
+  expect(await change({ op: 'put', file: 'dash.html', title: 'Pear dashboard' })).toMatchObject({ id: 'pear-dash', v: 1 })
+  expect(await items()).toMatchObject([{ id: 'pear-dash', kind: 'html', title: 'Pear dashboard', v: 1 }])
+  // The same bytes again (a page saved without a change): nothing is sent.
+  expect(await change({ op: 'put', file: 'dash.html' })).toEqual({ id: 'pear-dash', v: 1, unchanged: true })
+  fs.writeFileSync(page, '<h1>Pears, counted</h1>')
+  expect(await change({ op: 'put', file: 'dash.html' })).toMatchObject({ v: 2 })
+  const second = (await items())[0]
+  expect(second).toMatchObject({ v: 2, title: 'Pear dashboard' })
+  // The reader gets exactly what was written.
+  const url = second.versions.find((version: any) => version.v === 2).url as string
+  expect(await (await fetch(new URL(url, hub.localUrl))).text()).toBe('<h1>Pears, counted</h1>')
+
+  // A pasted key: refused here, whole, and the hub keeps the version it had.
+  fs.writeFileSync(page, `<script>const key = "${['sk', 'ant', 'a'.repeat(32)].join('-')}"</script>`)
+  const refused = await change({ op: 'put', file: 'dash.html' })
+  expect(refused).toBeInstanceOf(Error)
+  expect((refused as Error).message).toContain('looks like a secret')
+  expect((await items())[0].v).toBe(2)
+
+  // A document beside the page, and a file outside the session folder and the temp folder.
+  fs.writeFileSync(path.join(server.projectDirectory, 'notes.md'), '# Pear notes')
+  expect(await change({ op: 'put', id: 'pear-notes', file: 'notes.md' })).toMatchObject({ id: 'pear-notes', v: 1 })
+  expect((await items()).map((item) => [item.id, item.kind]).sort()).toEqual([['pear-dash', 'html'], ['pear-notes', 'doc']])
+  expect(await change({ op: 'put', id: 'passwd', file: '/etc/hostname.md' })).toBeInstanceOf(Error)
+
+  expect(await change({ op: 'close' })).toEqual({ id: 'pear-dash', closed: true })
+  expect((await items()).map((item) => item.id)).toEqual(['pear-notes'])
+
+  // The agent's own tool, in a turn of this thread: the destination comes from the session, not from its input.
+  fs.writeFileSync(path.join(server.projectDirectory, 'tool.html'), '<h1>From the tool</h1>')
+  server.model.matchers.push(...scriptedTurn({ marker: 'ws-tool-marker', steps: [{ id: 'call_ws_put', tool: 'kimaki_workspace', input: { op: 'put', id: 'tool-page', file: 'tool.html', title: 'From the tool', show: true } }], finalText: 'Published it.' }))
+  await owner.json(`/client/channels/${thread}/messages`, { method: 'POST', json: { content: 'Publish the chart ws-tool-marker' } })
+  await waitFor({ label: 'the tool page', timeout: 30_000, check: async () => (await items()).find((item) => item.id === 'tool-page') ?? null })
+  expect((await items()).find((item) => item.id === 'tool-page')).toMatchObject({ kind: 'html', title: 'From the tool', v: 1 })
+  await waitFor({ label: 'the tool answer to the model', timeout: 20_000, check: async () => server.model.requests.some((request) => request.raw.includes('Item tool-page v1 published.')) || null })
 }, 120_000)

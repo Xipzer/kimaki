@@ -274,6 +274,13 @@ test('CLI help documents the supported P7 commands', async () => {
         --open                          Ask desktop Vocorum to open the Board for this version
         --tests                         Publish the result of the last test command as a tests block under Tests
 
+      workspace <op> <id> [file]        Publish a page or document beside a session thread (put), ask the reader to look (show), or remove it (close)
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --title <title>                 Title shown for the item (kept from the last version when left out)
+        --kind <kind>                   html (one self-contained page) or doc; taken from the file name when left out
+        --show                          With put: also ask the reader to look. It never opens anything by itself
+
       login <provider>                  Connect a provider using OpenCode integration credentials
         --data-dir <path>               Data directory (default: ~/.kimaki)
         --key <key>                     API key to store in OpenCode
