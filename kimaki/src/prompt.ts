@@ -712,6 +712,13 @@ export async function send(
       const switched = await switchModel(bot, { sessionId, model })
       if (switched instanceof Error) return switched
     }
+    // Fork (idea 1, K3): another agent's message never stops a run it did not start; it waits its turn
+    // like ". queue", unless the sender passed --interrupt. A person's words still interrupt.
+    const view = bot.store.getState().threads[thread.id]
+    if (kind === 'agent' && !input.interrupt && route.kind === 'steer' && view && isBusy(view)) {
+      logger.log(`relay to busy thread ${thread.id} queued instead of interrupting`)
+      route.kind = 'queue'
+    }
     const echo = shownIn ? undefined : formatEcho({ username: author.username, text: routeText(route) })
     // --model reaches the agent switch too, so an agent with its own model cannot replace it.
     const result = await dispatch(bot, { conversation: thread, route, author, messageId, files: input.files, echo, sender, parentSessionId: input.parentSessionId, model })
