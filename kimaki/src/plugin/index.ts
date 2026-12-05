@@ -11,6 +11,7 @@ import { fileEditTool, recordToolEdits } from '../file-edit-log.ts'
 import { registerReminders, registerWarmup } from './coordinator.ts'
 import { createStoredMetadata } from './message-metadata.ts'
 import { panelAddress, registerPanel } from './panel.ts'
+import { registerWorkspace } from './workspace.ts'
 import { turnContext } from '../system-prompt.ts'
 
 const exec = promisify(execFile)
@@ -38,6 +39,7 @@ export default Plugin.define({
   async setup(ctx) {
     autostartBot()
     await registerPanel(ctx)
+    await registerWorkspace(ctx)
     // Skills are per location, not per session, so OpenCode lists them in every
     // session, TUI included. Descriptions say they are for Kimaki sessions only;
     // the bot denies disabled ones per session (--disable-skills). A failed read

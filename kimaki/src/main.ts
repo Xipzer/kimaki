@@ -31,6 +31,7 @@ import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
 import { createWorkspaceBoards } from './workspace-board.ts'
+import { createWorkspaceItems } from './workspace-items.ts'
 import { createHubQueues } from './hub-queues.ts'
 import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
@@ -269,7 +270,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     hubUrl,
     hubGateway: privateGateway,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
-    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
+    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, items: createWorkspaceItems(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
   }
   if (bot.peerDataDirs.length > 0) mirror.adopt = (sessionId, held) => adoptPeerSession(bot, { sessionId, held })
   const scheduler = createScheduler({
