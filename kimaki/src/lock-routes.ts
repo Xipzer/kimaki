@@ -25,7 +25,7 @@ import { RESTART_EXIT_CODE } from './lock-server.ts'
 import { abort, cancelQueuedPrompt, clearQueue, send, shell, upload } from './prompt.ts'
 import { createTask, deleteTask, editTask, runTaskNow } from './scheduler.ts'
 import * as schema from './schema.ts'
-import { fanOutToPeers, followPeerPrompt, sendToPeers } from './mirror.ts'
+import { fanOutToPeers, followPeerPrompt, mirrorChannel, sendToPeers } from './mirror.ts'
 import { linkRemote, linkSessions, listLinks, resolveLinkTarget, unlinkSessions } from './session-links.ts'
 import { channelForDirectory, channelForSession, fork, resume, sessionCwd } from './sessions.ts'
 import { createSleep, sleepsWarm } from './sleeps.ts'
@@ -493,6 +493,11 @@ export const lockRoutes = {
     },
   }),
   // Fork (mirror.ts): the peer Kimaki says a prompt typed there was edited or deleted.
+  // Fork (mirror.ts watchRenames): a channel renamed on the other chat's service.
+  'mirror.channel': route({
+    input: z.object({ channel: z.record(z.string(), z.unknown()) }),
+    run: async (bot, input) => mirrorChannel(bot, input.channel),
+  }),
   'mirror.echo': route({
     input: z.object({ messageId: text('messageId'), text: z.string().nullable() }),
     run: async (bot, input) => followPeerPrompt(bot, input),
