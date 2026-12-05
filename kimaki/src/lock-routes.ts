@@ -826,6 +826,19 @@ export const lockRoutes = {
       return { removed: true }
     },
   }),
+  // Fork (queue-merge.ts): fold the queued messages into one now; `auto` also sets the thread's setting.
+  'queue.merge': route({
+    input: sessionInput({ auto: z.boolean().optional() }),
+    run: async (bot, input) => {
+      const target = localSession(bot, input)
+      if (target instanceof Error) return target
+      if (input.auto !== undefined) bot.features.queueMerge.setAuto(bot, target.threadId, input.auto)
+      if (input.auto === false) return { merged: 0, auto: false }
+      const result = await bot.features.queueMerge.merge(bot, target.threadId)
+      if (result instanceof Error) return result
+      return { merged: result.merged, auto: bot.features.queueMerge.isAuto(bot, target.threadId) }
+    },
+  }),
   'queue.clear': route({
     input: sessionInput({}),
     run: async (bot, input) => {
