@@ -19,10 +19,12 @@ kimaki_workspace({op:"put", id:"deploy-dash", file:"out/dash.html", title:"Deplo
 - The file must be inside the session folder or the temp folder.
 - `show:true` with a `put`, or `kimaki_workspace({op:"show", id:"deploy-dash"})` for an item already there, asks the person to look. It marks the Workspace button and never opens anything, so keep it for when they must look now: a decision, or the finished result they asked for.
 - `bind:true` with a `put` keeps the item in step with its file: every later save is published by itself after ten quiet seconds, also after a restart. Use it for a page you keep rewriting while you work (a status page, a running report), and do not call `put` again for it. A save that holds a secret is not published; the last version stays. `put` with `bind:false` stops it.
+- **A web app or dev server you started on this machine:** `kimaki_workspace({op:"site", id:"shop-app", port:5173, title:"Shop app"})` shows it live in the Workspace. Never give a tunnel or `localhost` link instead. The link stays the same for good: after a restart on a new port, publish the same id with the new port. It reaches only the port you name, on this machine.
+- **After compaction, or before launching something:** `kimaki_workspace({op:"list"})` lists every page, document and site this machine published, in every thread, with its link and whether a site is running.
 - `kimaki_workspace({op:"close", id:"deploy-dash"})` removes the item.
 - A session that is also on Discord gets the item there as one message with the file attached, edited in place for each version and deleted on close. Do not upload the file to the chat as well.
 - A file or title that holds what looks like a key, token or password is refused whole. Remove the secret (show a masked form) and publish again.
-- From a shell: `kimaki workspace put|show|close <id> [file] [--title <t>] [--show] [--bind|--unbind]`. Pass `--session` only outside the owning agent shell.
+- From a shell: `kimaki workspace put|show|close <id> [file] [--title <t>] [--show] [--bind|--unbind]`, `kimaki workspace site <id> --port <n> [--path /] [--title <t>] [--show]`, `kimaki workspace list`. Pass `--session` only outside the owning agent shell.
 
 ## Writing a page
 
