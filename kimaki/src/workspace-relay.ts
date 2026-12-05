@@ -25,7 +25,7 @@ const IDLE_MS = 10 * 60_000
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-authenticate'])
 
 // Back and Forward in the Workspace: the page tells the frame's parent where it is.
-export const NAV_SCRIPT = '<script>(()=>{const s=()=>{try{parent.postMessage({type:"vocorum-site-location",href:location.href},"*")}catch{}};addEventListener("load",s);addEventListener("popstate",s);addEventListener("hashchange",s);for(const k of["pushState","replaceState"]){const o=history[k];history[k]=function(...a){const r=o.apply(this,a);s();return r}}})()</script>'
+export const NAV_SCRIPT = '<script>(()=>{const s=()=>{try{parent.postMessage({type:"vocorum/site-location",href:location.href},"*")}catch{}};addEventListener("load",s);addEventListener("popstate",s);addEventListener("hashchange",s);for(const k of["pushState","replaceState"]){const o=history[k];history[k]=function(...a){const r=o.apply(this,a);s();return r}}})()</script>'
 
 export function injectNav(html: Buffer): Buffer {
   const text = html.toString('utf8')
@@ -122,7 +122,8 @@ export function createSiteRelay({ idleMs = IDLE_MS }: { idleMs?: number } = {}) 
     }
     if (upgrade) {
       request.on('upgrade', (response, site: Duplex, head) => {
-        send({ t: 'SITE_HEAD', d: { stream, status: 101, headers: forward(response.headers) } })
+        // A 101 keeps its Upgrade and Connection: they are the handshake.
+        send({ t: 'SITE_HEAD', d: { stream, status: 101, headers: { ...forward(response.headers), connection: 'Upgrade', upgrade: String(response.headers.upgrade ?? 'websocket') } } })
         if (head.length > 0) sendBytes(stream, head)
         streams.set(stream, { write: (bytes) => site.write(bytes), end: () => site.end(), abort: () => site.destroy() })
         site.on('data', (bytes: Buffer) => sendBytes(stream, bytes))
