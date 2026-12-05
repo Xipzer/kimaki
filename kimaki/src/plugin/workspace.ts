@@ -12,7 +12,7 @@ export async function registerWorkspace(ctx: Plugin.Context) {
     description: [
       'Put a page or a document beside this thread for the person to open in the Vocorum Workspace.',
       'op put publishes `file` under a stable `id` (1-32 of a-z 0-9 -): a new file under the same id is its next version, and an unchanged file is not sent again.',
-      'A page is one self-contained .html file (inline script and style, data inlined; it runs with no network and no access to the app): use it for a dashboard, table, chart, form or mockup instead of a long table in chat.',
+      'A page is one self-contained .html file (inline script and style, data inlined; it runs with no network and no access to the app): use it for a dashboard, table, chart, form or mockup instead of a long table in chat. The one thing it may load is the hub kit, by path only: /kit/v1/kit.css and /kit/v1/kit.js, never with a host.',
       'A document is .md .txt .csv .json .pdf .png .jpg .gif .webp, or audio or video.',
       'The file must be inside the session folder or the temp folder. A file or title that holds what looks like a secret is refused whole: remove the secret and publish again.',
       'show:true (or op show) asks the person to look; it never opens anything by itself, so use it only when they must look now. op close removes the item.',
