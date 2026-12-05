@@ -9,7 +9,9 @@ import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestSer
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
 // The model answers with nothing at all: no text, no tool.
 const silent: DeterministicMatcher = { id: 'silent-marker', priority: 50, when: { latestUserTextIncludes: 'silent-marker' }, then: { parts: [{ type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }] } }
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent]
+// Told what it cut off: only a message that stopped a run carries the note.
+const cut: DeterministicMatcher = { id: 'cut-marker', priority: 60, when: { latestUserTextRegex: 'cut-marker[\\s\\S]*<interrupted>This message stopped your previous run while it was doing: writing its answer, no tool running\\.' }, then: { parts: textParts('cut noted') } }
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -72,4 +74,14 @@ test('fork: a turn that ends with nothing shown says so once', async () => {
   await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'without a reply' })
   const said = (await twin.discord.thread(thread.id).getMessages()).filter((message) => message.content?.includes('The agent ended this turn without a reply.'))
   expect(said).toHaveLength(1)
+})
+
+test('fork: a message that stops a run tells the model what it cut off', async () => {
+  const thread = await slowThread('Long job')
+  await twin.discord.thread(thread.id).user(TEST_USER_ID).sendMessage({ content: 'Stop that cut-marker' })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'cut noted' })
+  // Sent to an idle session it carries no such note.
+  await waitForFooter({ discord: twin.discord, threadId: thread.id })
+  await twin.discord.thread(thread.id).user(TEST_USER_ID).sendMessage({ content: 'Again cut-marker' })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'cut without a note' })
 })

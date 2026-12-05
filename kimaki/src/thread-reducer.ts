@@ -307,6 +307,20 @@ function newTurn(startedAt: number): Turn {
   return { startedAt, model: null, agent: null, tokens: 0, slept: false, replyTo: null, texted: false }
 }
 
+// Fork (idea 1, K4): what a run is doing now, in a few words, for the note a message that cuts it
+// off carries to the model. Null when nothing runs.
+export function runningWork(view: ThreadView | undefined): string | null {
+  if (!view || !isBusy(view)) return null
+  const calls = Object.values(view.tools).map((call) => {
+    if (call.subagent) return `subagent ${call.subagent.agent}: ${call.subagent.description}`
+    if (call.shell) return `shell: ${call.shell.description}`
+    return call.innerShell ? `${call.name} (running a shell command)` : call.name
+  })
+  const children = Object.values(view.children).filter((child) => child.running && !calls.some((call) => call.includes(child.description))).map((child) => `subagent ${child.agent}: ${child.description}`)
+  const all = [...calls, ...children].map((line) => line.replace(/\s+/g, ' ').trim().slice(0, 160))
+  return all.length > 0 ? all.slice(0, 4).join('; ') : 'writing its answer, no tool running'
+}
+
 export function isBusy(view: ThreadView): boolean {
   return view.turn !== null || Object.values(view.children).some((child) => child.running)
 }
