@@ -323,6 +323,13 @@ export type Choice = { model: ModelRef; credentialID: string; waitUntil?: number
 // When everything is blocked, returns the pair that recovers first with `waitUntil`,
 // never an account whose login failed: waiting does not fix it, and activating it
 // would fail every session.
+// Fork: the saved accounts a session may be moved to. With `apiKeys: "never"` a provider that has
+// a subscription login never moves to one of its API keys; a provider with only keys keeps them.
+export function rotationAccounts({ credentials, apiKeys }: { credentials: ReadonlyArray<{ id: string; method: string }>; apiKeys?: unknown }): string[] {
+  const logins = credentials.filter((credential) => credential.method !== 'key')
+  return (apiKeys === 'never' && logins.length > 0 ? logins : credentials).map((credential) => credential.id)
+}
+
 export function pick({
   ranking,
   accounts,
