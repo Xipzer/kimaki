@@ -240,6 +240,65 @@ export async function steer(
   return prompt(bot, { ...input, delivery: 'steer', interrupted: work })
 }
 
+// Fork (idea 1, his digest answer 9 on 5 Dec 2026): every queued message of a thread folded into
+// one prompt, each with who sent it and when, so a busy agent answers them in one turn instead of
+// one turn each. Only on his action (/merge-queue, `kimaki session queue merge`, the hub's queue
+// button) or the thread's auto setting. Files and the newest person's context are kept.
+export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): Promise<OpenCodeUnavailableError | OpenCodeError | { merged: number; ids: string[] }> {
+  const sessionId = rootSession(bot, threadId)
+  if (sessionId instanceof Error) return sessionId
+  const inbox = await oc(bot, 'session.inbox.list', (client) => client.session.inbox.list({ sessionID: sessionId }))
+  if (inbox instanceof Error) return inbox
+  const queued = inbox.flatMap((item) => (item.type === 'user' && item.delivery === 'queue' && !item.payload.skills?.length ? [item] : []))
+  if (queued.length < 2) return { merged: 0, ids: [] }
+  bot.eventLoop.dispatch(threadId, { type: 'kimaki.queue.merged', inboxIDs: queued.map((item) => item.id) })
+  bot.features.queues.merging(queued.map((item) => item.id))
+  // Cancelled one by one: one the run took meanwhile is left out (it runs on its own).
+  const taken: typeof queued = []
+  for (const item of queued) if (!((await cancelQueuedPrompt(bot, { threadId, inboxID: item.id })) instanceof Error)) taken.push(item)
+  if (taken.length === 0) return { merged: 0, ids: [] }
+  const time = (ms: number) => new Date(ms).toISOString().slice(11, 16)
+  const who = (item: (typeof queued)[number]) => {
+    const metadata = item.payload.metadata ?? {}
+    const discord = metadata['discord'] && typeof metadata['discord'] === 'object' ? (metadata['discord'] as Record<string, unknown>) : {}
+    const sender = metadata['sender'] && typeof metadata['sender'] === 'object' ? (metadata['sender'] as Record<string, unknown>) : null
+    const name = typeof discord['username'] === 'string' ? discord['username'] : 'someone'
+    const kind = typeof sender?.['kind'] === 'string' ? String(sender['kind']) : sender ? 'agent' : 'person'
+    const from = typeof sender?.['fromThread'] === 'string' ? ` from thread "${String(sender['fromThread'])}"` : ''
+    return `${name} (${kind}${from})`
+  }
+  const text = [
+    `${taken.length} queued messages, merged into one at the person's request. Answer each of them:`,
+    ...taken.map((item, index) => `--- ${index + 1} of ${taken.length}: ${who(item)} at ${time(item.time.created)} UTC ---\n${stripTurnContext(item.payload.text)}`),
+  ].join('\n\n')
+  const files = taken.flatMap((item) => (item.payload.files ?? []).map((f) => ({ uri: f.source.type === 'uri' ? f.source.uri : `data:${f.mime};base64,${f.data}`, ...(f.name && { name: f.name }) })))
+  // The model-only context of the newest message a person typed (or the newest), with every file listed.
+  const person = [...taken].reverse().find((item) => !item.payload.metadata?.['sender']) ?? taken.at(-1)!
+  const base = person.payload.metadata ?? {}
+  const discord = base['discord'] && typeof base['discord'] === 'object' ? { ...(base['discord'] as Record<string, unknown>) } : null
+  const attachments = taken.flatMap((item) => {
+    const d = item.payload.metadata?.['discord']
+    return d && typeof d === 'object' && Array.isArray((d as Record<string, unknown>)['attachments']) ? ((d as Record<string, unknown>)['attachments'] as unknown[]) : []
+  })
+  if (discord) {
+    delete discord['voiceNote']
+    delete discord['echo']
+    discord['attachments'] = attachments
+  }
+  const merged = await oc(bot, 'session.prompt', (client) => client.session.prompt({
+    sessionID: sessionId, id: `msg_merged_${Date.now()}`, text, delivery: 'queue', files,
+    metadata: {
+      ...(discord && { discord: { ...discord, echo: `Merged ${taken.length} queued messages` } }),
+      // Kept only when no person typed any of them (then the newest relay's sender stands for all).
+      ...(base['sender'] !== undefined && { sender: base['sender'] }),
+      merged: taken.map((item) => item.id),
+    },
+  }))
+  if (merged instanceof Error) return merged
+  logger.log(`merged ${taken.length} queued messages in thread ${threadId}`)
+  return { merged: taken.length, ids: taken.map((item) => item.id) }
+}
+
 export async function cancelQueuedPrompt(bot: Bot, { threadId, inboxID }: { threadId: string; inboxID: string }) {
   const sessionId = rootSession(bot, threadId)
   if (sessionId instanceof Error) return sessionId

@@ -224,6 +224,11 @@ test('CLI help documents the supported P7 commands', async () => {
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         --json                          Output as JSON
 
+      session queue merge               Fold the queued messages into one prompt (each with sender and time); --auto on|off keeps doing it in this thread
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --auto <on|off>                 Also merge by itself whenever two or more messages wait (on), or stop that (off)
+
       session queue list                list native queued prompts
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
