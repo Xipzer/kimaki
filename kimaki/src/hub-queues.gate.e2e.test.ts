@@ -203,6 +203,45 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
 
   expect(await change({ op: 'close' })).toEqual({ id: 'pear-dash', closed: true })
   expect(Object.keys(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sent.json'), 'utf8')))).toEqual([`${thread}/pear-notes`])
+
+  // Bound to its file: each save is the next version by itself, with no call from the agent.
+  const boundFile = path.join(bot!.dataDir, 'workspace-bound.json')
+  const versions = async (id: string) => ((await items()).find((item) => item.id === id)?.versions ?? []).length as number
+  const live = createWorkspaceItems({ delayMs: 300, retryMs: 300 })
+  const report = path.join(server.projectDirectory, 'report.md')
+  fs.writeFileSync(report, '# Count: 1')
+  expect(await live.change(bot!, { op: 'put', id: 'pear-live', threadId: thread, file: 'report.md', bind: true })).toMatchObject({ id: 'pear-live', v: 1, bound: true })
+  expect(JSON.parse(fs.readFileSync(boundFile, 'utf8'))).toEqual({ [`${thread}/pear-live`]: { session: bot!.store.getState().roots[thread], directory: expect.any(String), file: 'report.md' } })
+  fs.writeFileSync(report, '# Count: 2')
+  await waitFor({ label: 'the save published', timeout: 20_000, check: async () => ((await versions('pear-live')) === 2 ? true : null) })
+  // A save that replaces the file (write beside, then rename), as editors do.
+  fs.writeFileSync(`${report}.tmp`, '# Count: 3')
+  fs.renameSync(`${report}.tmp`, report)
+  await waitFor({ label: 'the replaced file published', timeout: 20_000, check: async () => ((await versions('pear-live')) === 3 ? true : null) })
+  // A save with a pasted key is not published; the one after it is.
+  fs.writeFileSync(report, `token ${['sk', 'ant', 'b'.repeat(32)].join('-')}`)
+  await new Promise((settle) => setTimeout(settle, 1_500))
+  expect(await versions('pear-live')).toBe(3)
+  fs.writeFileSync(report, '# Count: 4')
+  await waitFor({ label: 'the clean save published', timeout: 20_000, check: async () => ((await versions('pear-live')) === 4 ? true : null) })
+  // After a restart of the bot the file is watched again, and a save made meanwhile goes out.
+  live.start(bot!)()
+  fs.writeFileSync(report, '# Count: 5')
+  const again = createWorkspaceItems({ delayMs: 300, retryMs: 300 })
+  const stop = again.start(bot!)
+  await waitFor({ label: 'the save made while down published', timeout: 20_000, check: async () => ((await versions('pear-live')) === 5 ? true : null) })
+  fs.writeFileSync(report, '# Count: 6')
+  await waitFor({ label: 'the save after the restart published', timeout: 20_000, check: async () => ((await versions('pear-live')) === 6 ? true : null) })
+  // Unbound: a save is no longer published. Closing forgets the binding too.
+  expect(await again.change(bot!, { op: 'put', id: 'pear-live', threadId: thread, file: 'report.md', bind: false })).toEqual({ id: 'pear-live', v: 6, unchanged: true })
+  expect(JSON.parse(fs.readFileSync(boundFile, 'utf8'))).toEqual({})
+  fs.writeFileSync(report, '# Count: 7')
+  await new Promise((settle) => setTimeout(settle, 1_500))
+  expect(await versions('pear-live')).toBe(6)
+  expect(await again.change(bot!, { op: 'put', id: 'pear-live', threadId: thread, file: 'report.md', bind: true })).toMatchObject({ v: 7, bound: true })
+  expect(await again.change(bot!, { op: 'close', id: 'pear-live', threadId: thread })).toEqual({ id: 'pear-live', closed: true })
+  expect(JSON.parse(fs.readFileSync(boundFile, 'utf8'))).toEqual({})
+  stop()
   expect((await items()).map((item) => item.id)).toEqual(['pear-notes'])
 
   // The agent's own tool, in a turn of this thread: the destination comes from the session, not from its input.

@@ -342,6 +342,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   if (bot.hubUrl) await syncPeerChannels(bot)
   mirror.markReady()
   cleanup.defer(await boards.start(bot))
+  cleanup.defer(bot.features.items.start(bot))
   const stopRoutines = watchPeerRoutines(bot)
   cleanup.defer(stopRoutines)
   const stopStatus = watchHubStatus(bot)
