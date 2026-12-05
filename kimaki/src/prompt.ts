@@ -69,6 +69,11 @@ export type Sender = {
   // Fork: a click on an agent's button (agent-ui.ts), not a message the person typed: the other chat of a
   // mirrored session shows it as the bot's "clicked" line, never as a message from the person.
   clicked?: true
+  // Fork (idea 1, K3): what sent it, told to the model (system-prompt.ts turnContext): another agent
+  // (`kimaki send` from a session, with that session's thread name), a routine, a terminal, the
+  // session's own wake, or a click on a button.
+  kind?: 'agent' | 'routine' | 'terminal' | 'wake' | 'click'
+  fromThread?: string
 }
 
 // Long enough for almost every prompt, short enough that a pasted log stays readable.
@@ -664,7 +669,14 @@ export async function send(
   }
   const messageId = shownIn ?? crypto.randomUUID()
   // Also set without a session (routines, a terminal): it marks the prompt as not typed by a person.
-  const sender: Sender = { ...(input.senderSessionId && { sessionId: input.senderSessionId }), ...(input.wait !== undefined && { waitUntil: Date.now() + input.wait * 1000 }), ...(clicked && { clicked: true as const }) }
+  const kind: Sender['kind'] = clicked ? 'click' : task ? 'routine' : input.senderSessionId || input.sourceSessionId ? 'agent' : 'terminal'
+  const fromThreadId = input.senderSessionId ? bot.store.getState().sessionThreads[input.senderSessionId] : input.sourceThreadId
+  const fromChannel = fromThreadId ? bot.discord.channels.cache.get(fromThreadId) : undefined
+  const fromThread = fromChannel && 'name' in fromChannel && typeof fromChannel.name === 'string' ? fromChannel.name : undefined
+  const sender: Sender = {
+    ...(input.senderSessionId && { sessionId: input.senderSessionId }), ...(input.wait !== undefined && { waitUntil: Date.now() + input.wait * 1000 }), ...(clicked && { clicked: true as const }),
+    kind, ...(kind === 'agent' && fromThread && { fromThread }),
+  }
   const route = parseTextMessage({ content: input.prompt })
   if (!route) return new ConfigError({ reason: 'Prompt is empty' })
   if (input.agent && (route.kind === 'steer' || route.kind === 'btw')) route.agent = input.agent

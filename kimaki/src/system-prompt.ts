@@ -111,6 +111,7 @@ export function baseInstructions({
       ${parentSessionId ? `${PARENT_SESSION_LINE}${parentSessionId}\nYou can send a message back to the parent session with:\nkimaki send --session ${parentSessionId} --prompt 'your update here' --agent <current_agent>\nDo NOT message the parent session unless the user explicitly asks you to.` : ''}
 
       Per-turn Discord metadata like the current user and the Discord thread title is delivered in a \`<discord-user ... />\` line at the end of each user message.
+      Its \`from\` says who wrote the message: \`person\` is a person typing in the chat, the only one whose words are theirs; \`agent\` is another agent's relay (\`from-thread\` names its thread), which is that agent's request unless it quotes the person; \`routine\`, \`terminal\` and \`wake\` are scheduled runs, shell commands and your own \`kimaki sleep\` waking; \`click\` is the person pressing a button.
 
     `],
     ['discord-permissions', dedent`
@@ -734,10 +735,15 @@ export function turnContext(metadata: Readonly<Record<string, unknown>> | undefi
   if (!parsed.success) return null
   const { username, userId, messageId, threadId, threadName, attachments, localFiles, interrupted } = parsed.data
   const files = attachments ? attachmentsBlock(attachments) : localFilesBlock(localFiles ?? [])
+  const sender = metadata?.['sender'] && typeof metadata['sender'] === 'object' ? (metadata['sender'] as Record<string, unknown>) : null
+  const kind = typeof sender?.['kind'] === 'string' ? sender['kind'] : null
+  const fromThread = kind === 'agent' && typeof sender?.['fromThread'] === 'string' ? sender['fromThread'] : null
+  // A person typed it, or what sent it in their place (K3: the model can tell his words from a relay).
+  const from = ` from="${kind && ['agent', 'routine', 'terminal', 'wake', 'click'].includes(kind) ? kind : 'person'}"${fromThread ? ` from-thread="${escapeAttribute(fromThread)}"` : ''}`
   const cut = interrupted
     ? `<interrupted>This message stopped your previous run while it was doing: ${escapeAttribute(interrupted)}. Before anything else, check what state that left (finished, partly done or not started), then answer this message, then resume that work or say why you are not resuming it.</interrupted>\n`
     : ''
-  return `${files}${cut}<discord-user name="${escapeAttribute(username)}" user-id="${userId}" message-id="${messageId}" thread-id="${threadId}" thread-name="${escapeAttribute(threadName)}" />`
+  return `${files}${cut}<discord-user name="${escapeAttribute(username)}" user-id="${userId}" message-id="${messageId}" thread-id="${threadId}" thread-name="${escapeAttribute(threadName)}"${from} />`
 }
 
 export type VoiceCallUser = { id: string; username: string }
