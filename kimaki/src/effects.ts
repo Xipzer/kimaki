@@ -16,6 +16,7 @@
 import type { MirroredPrompt } from './queue.ts'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
   ComponentType,
@@ -197,6 +198,13 @@ function drop(effects: readonly Effect[]) {
   }
 }
 
+// Fork: the request never reached the service, so sending it again cannot post it twice.
+const SEND_RETRY_WAITS_MS = [2_000, 5_000, 10_000]
+export function neverLeft(error: Error): boolean {
+  const code = (error as NodeJS.ErrnoException).code ?? ((error as { cause?: NodeJS.ErrnoException }).cause?.code ?? '')
+  return /^(UND_ERR_CONNECT_TIMEOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)$/.test(code) || /Connect Timeout Error|getaddrinfo (ENOTFOUND|EAI_AGAIN)/.test(error.message)
+}
+
 export type MarkViewed = (input: { sessionId: string; idle: number }) => Promise<Error | void>
 
 // Fork (mirror.ts): shows a prompt typed on the other chat as the person's own message; true when it did.
@@ -293,7 +301,16 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
     if (!channel || lifecycle.closed) return null
     const flags = (options.flags ?? 0) | embedFlags(options.content) | (notify ? 0 : MessageFlags.SuppressNotifications)
     // Replies never ping their author: the footer is what notifies.
-    const sent = await channel.send({ ...options, flags, allowedMentions: { parse: mentions ? ['users'] : [], repliedUser: false } }).catch((e: Error) => e)
+    const send = () => channel.send({ ...options, flags, allowedMentions: { parse: mentions ? ['users'] : [], repliedUser: false } }).catch((e: Error) => e)
+    let sent = await send()
+    // Fork: a send that never left this machine (no connection, no address) is tried again, in
+    // order: the thread's later output waits behind it. Anything Discord answered is not retried.
+    for (const wait of SEND_RETRY_WAITS_MS) {
+      if (!(sent instanceof Error) || !neverLeft(sent) || lifecycle.closed) break
+      logger.warn(`send in ${threadId} did not leave the machine, trying again in ${wait / 1000}s`, sent)
+      await sleep(wait, undefined, { ref: false })
+      sent = await send()
+    }
     if (!(sent instanceof Error)) return sent.id
     logger.error(`send failed in ${threadId}`, sent)
     return null

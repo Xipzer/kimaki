@@ -35,6 +35,7 @@ import { createWorkspaceItems } from './workspace-items.ts'
 import { createHubQueues } from './hub-queues.ts'
 import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
+import { installDnsCache } from './dns-cache.ts'
 import { startAccountUsage } from './account-usage.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
@@ -124,6 +125,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   // Each resource registers its cleanup when acquired; disposal runs in reverse
   // (commands and scheduler first, the db and the lock port last). A startup
   // failure disposes it on return; a started bot moves it into stop().
+  // Fork (dns-cache.ts): a stalled resolver must not cut the bot off from Discord.
+  installDnsCache({ log: (line) => logger.warn(line) })
   await using cleanup = new errore.AsyncDisposableStack()
   const lock = options.lock
   cleanup.defer(() => lock.close())
