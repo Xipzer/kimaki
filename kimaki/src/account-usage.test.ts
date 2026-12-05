@@ -2,7 +2,7 @@
 // what Anthropic and ChatGPT answered on 5 Dec 2026, with made-up numbers.
 import { expect, test } from 'vitest'
 
-import { blockState, chatgptUsage, claudePlan, claudeWindows } from './account-usage.ts'
+import { blockState, busyThreads, chatgptUsage, claudePlan, claudeWindows, noteLimited } from './account-usage.ts'
 
 test('a Claude login: each window that applies, how full, and when it resets', () => {
   const usage = {
@@ -54,4 +54,19 @@ test('what the rotation knows: a whole-account limit before one model, a key out
   expect(blockState({ blocks, credentialID: 'gone', kind: 'login', now })).toEqual({ state: 'needs_login', until: new Date(now + 24 * hour).toISOString() })
   expect(blockState({ blocks, credentialID: 'over', kind: 'login', now })).toBeNull()
   expect(blockState({ blocks, credentialID: 'other', kind: 'key', now })).toBeNull()
+})
+
+test('the threads running on a provider now, and the last limit of an account, noted once per limit', () => {
+  const threads = { 30: { turn: { model: { providerID: 'anthropic' } } }, 10: { turn: { model: { providerID: 'anthropic' } } }, 20: { turn: { model: { providerID: 'openai' } } }, 40: { turn: null }, 50: { turn: { model: null } } }
+  expect(busyThreads(threads, 'anthropic')).toEqual(['10', '30'])
+  expect(busyThreads(threads, 'local')).toEqual([])
+
+  const limit = { state: 'limited' as const, until: '2026-12-09T01:00:00.000Z', limit: 'seven_day' }
+  const first = noteLimited({ before: {}, id: 'a', state: limit, now: Date.parse('2026-12-05T10:00:00Z') })
+  expect(first).toEqual({ a: { at: '2026-12-05T10:00:00.000Z', until: '2026-12-09T01:00:00.000Z', limit: 'seven_day' } })
+  // The same limit on a later check is not a new one; fine again keeps what was noted.
+  expect(noteLimited({ before: first, id: 'a', state: limit, now: Date.parse('2026-12-05T10:05:00Z') })).toBe(first)
+  expect(noteLimited({ before: first, id: 'a', state: { state: 'ok' }, now: Date.parse('2026-12-09T02:00:00Z') })).toBe(first)
+  const next = noteLimited({ before: first, id: 'a', state: { state: 'no_credit', until: '2026-12-12T00:00:00.000Z' }, now: Date.parse('2026-12-11T23:00:00Z') })
+  expect(next['a']).toEqual({ at: '2026-12-11T23:00:00.000Z', until: '2026-12-12T00:00:00.000Z' })
 })
