@@ -219,7 +219,7 @@ async function wake(bot: Bot, row: SleepRow): Promise<Error | void> {
         messageId: deliveryId,
         id: `msg_sleep_${deliveryId}`,
         // The session asked for this wake itself.
-        sender: { sessionId },
+        sender: { sessionId, kind: 'wake' },
       })
     })()
     if (!(sent instanceof Error)) return settle('consumed')
