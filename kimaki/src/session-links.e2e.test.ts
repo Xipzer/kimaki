@@ -1,11 +1,13 @@
+import os from 'node:os'
 import fs from 'node:fs'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 import type { BotHandle } from './main.ts'
 import { runLockRoute } from './lock-routes.ts'
+import { contextOf, lifecycleOf, type AgentRow } from './agents-directory.ts'
 import { send } from './prompt.ts'
 import { LINKS_INSTRUCTION_KEY } from './session-links.ts'
-import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
+import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -68,6 +70,45 @@ test('sends, parents and named threads link sessions both ways; the CLI edits th
   expect(await linked(c.sessionId)).toEqual([a.sessionId, b.sessionId])
   expect((added.data as { links: Array<{ source: string }> }).links.map((link) => link.source)).toEqual(['manual', 'mention'])
 }, 120_000)
+
+test('fork: the directory of agents lists each session thread once, with its role, status and context size', async () => {
+  const signal = new AbortController().signal
+  const list = async (input = {}) => ((await runLockRoute(bot, { route: 'agents.list', input, signal })) as { data: { agents: AgentRow[] } }).data.agents
+  const agents = await list()
+  // Every thread of this bot, newest first, none twice.
+  expect(new Set(agents.map((agent) => agent.thread)).size).toBe(agents.length)
+  expect(agents.length).toBeGreaterThanOrEqual(3)
+  const [first] = agents
+  expect(first).toMatchObject({ session: bot.store.getState().roots[first!.thread], machine: os.hostname(), project: server.projectDirectory, status: 'idle', lifecycle: 'idle', role: null })
+  expect(first!.name).toBeTruthy()
+  // What its next turn carries: the size of the last answer's context, not the session's running total.
+  // (The test model reports no usage, so the number here is 0; the sum is checked below.)
+  expect(first!.contextTokens).toBe(0)
+  expect(contextOf({ input: 10, output: 2, reasoning: 1, cache: { read: 300, write: 40 } })).toBe(353)
+  expect(contextOf(null)).toBeNull()
+  expect([
+    lifecycleOf({ status: 'busy', queued: 0, routine: true, archived: false }),
+    lifecycleOf({ status: 'idle', queued: 2, routine: false, archived: false }),
+    lifecycleOf({ status: 'idle', queued: 0, routine: true, archived: false }),
+    lifecycleOf({ status: 'waiting', queued: 0, routine: false, archived: false }),
+    lifecycleOf({ status: 'busy', queued: 0, routine: false, archived: true }),
+  ]).toEqual(['live', 'live', 'routine', 'idle', 'done'])
+  expect(first!.url).toBe(`https://discord.com/channels/${twin.discord.guildId}/${first!.thread}`)
+  expect(Date.parse(first!.lastActive)).toBeGreaterThan(Date.now() - 5 * 60_000)
+
+  // A role line set with `kimaki session role` shows here, also where no hub is.
+  expect(await runLockRoute(bot, { route: 'session.role', input: { threadId: first!.thread, text: 'Keeps   the links tidy' }, signal })).toMatchObject({ data: { roleLine: 'Keeps the links tidy' } })
+  expect((await list()).find((agent) => agent.thread === first!.thread)?.role).toBe('Keeps the links tidy')
+  await runLockRoute(bot, { route: 'session.role', input: { threadId: first!.thread, clear: true }, signal })
+  expect((await list()).find((agent) => agent.thread === first!.thread)?.role).toBeNull()
+
+  // An archived thread is done: left out unless asked for.
+  const open = await bot.discord.channels.fetch(first!.thread)
+  if (open?.isThread()) await open.setArchived(true)
+  await waitFor({ label: 'the archive seen by the bot', check: async () => { const channel = bot.discord.channels.cache.get(first!.thread); return channel?.isThread() && channel.archived ? true : null } })
+  expect((await list()).some((agent) => agent.thread === first!.thread)).toBe(false)
+  expect((await list({ all: true })).find((agent) => agent.thread === first!.thread)).toMatchObject({ lifecycle: 'done' })
+})
 
 test('a send from another machine links the remote session and names it under the prompt', async () => {
   const d = await start('link-d')
