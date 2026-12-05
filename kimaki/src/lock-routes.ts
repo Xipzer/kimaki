@@ -20,6 +20,7 @@ import { setChannelAgent, setChannelModel, setGlobalModel, setVerbosity } from '
 import { channelWorktrees, manageWorktree, newWorktree, setAutoWorktrees } from './commands/worktree-commands.ts'
 import { ConfigError, DbError, DiscordError, FilesystemError, OpenCodeUnavailableError } from './errors.ts'
 import { firstTitles, putThreadMeta, sendFirstTitles } from './hub-threads.ts'
+import { listAgents, saveRole } from './agents-directory.ts'
 import { RESTART_EXIT_CODE } from './lock-server.ts'
 import { abort, cancelQueuedPrompt, clearQueue, send, shell, upload } from './prompt.ts'
 import { createTask, deleteTask, editTask, runTaskNow } from './scheduler.ts'
@@ -690,9 +691,21 @@ export const lockRoutes = {
       const target = localSession(bot, input)
       if (target instanceof Error) return target
       if (!input.clear && !input.text?.trim()) return new ConfigError({ reason: 'Give a role line, or --clear' })
-      const result = await putThreadMeta(bot, target.threadId, { role_line: input.clear ? null : input.text!.trim() })
+      const role = input.clear ? null : input.text!.replace(/\s+/g, ' ').trim()
+      // Kept here for `kimaki agents list`; a bot on a hub also shows it under the thread's name.
+      saveRole(bot.dataDir, target.sessionId, role)
+      if (!bot.hubGateway) return { threadId: target.threadId, roleLine: role }
+      const result = await putThreadMeta(bot, target.threadId, { role_line: role })
       if (result instanceof Error) return result
       return { threadId: target.threadId, roleLine: (result as { role_line?: string | null } | null)?.role_line ?? null }
+    },
+  }),
+  // Fork (agents-directory.ts): who runs here, what each is for, and whether it is busy.
+  'agents.list': route({
+    input: z.object({ all: z.boolean().optional() }).strict(),
+    run: async (bot, input) => {
+      const agents = await listAgents(bot, { all: input.all === true })
+      return agents instanceof Error ? agents : { agents }
     },
   }),
   // Fork (hub-threads.ts): once, the first titles of threads renamed before the hub kept titles.
