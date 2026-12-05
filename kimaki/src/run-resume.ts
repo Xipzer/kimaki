@@ -7,6 +7,8 @@
 //           blocked ─ Resume on <model> (select of the other configured models)
 //           login   ─ How to log in + Resume
 //           request ─ Resume when a note fixes it (prefill), else no button
+//           account ─ Resume + a select of other models (out of credit, at a limit, billing off)
+//           model   ─ a select of other models (the model is unknown or not available)
 //   press ─▶ type 6 ─▶ [switch model] ─▶ session.synthetic(note, resume: true)
 //   synthetic enqueued (both chats) ─▶ line edited: buttons gone, "Resumed by <name>"
 //   any other run starts first      ─▶ line edited: "A newer run started"
@@ -25,7 +27,15 @@ import { ButtonStyle } from 'discord.js'
 import { asSubtext, button, buttonRow, formatError, selectRow, textOnly, type ModelRef, type UiMessage } from './format-parts.ts'
 
 export const RUN_RESUME_PREFIX = 'run-resume:'
-export type Cause = 'network' | 'blocked' | 'login' | 'request'
+export type Cause = 'network' | 'blocked' | 'login' | 'request' | 'account' | 'model'
+// An account that cannot pay for the request: out of credit, at its usage limit, or billing is off.
+// An API key out of credit answers 400, like a malformed request, so the text decides.
+const ACCOUNT_TEXT = /credit balance|insufficient[-_\s](?:quota|credits?|funds|balance)|quota[-_\s]exceeded|exceeded your (?:current )?quota|usage[-_\s]limit|spending[-_\s]limit|billing|payment required|out of credits?/i
+const ACCOUNT_TYPES = new Set(['provider.quota', 'provider.chatgpt-limit', 'provider.go-limit', 'provider.free-limit', 'provider.budget-limit', 'provider.model-budget-limit'])
+// A saved login that can no longer renew fails at the token service, which is not typed as auth.
+const LOGIN_TEXT = /login failed|invalid_grant|refresh token|token endpoint returned 40[013]\b|oauth token (?:has )?(?:expired|been revoked)/i
+// The model cannot take any run: unknown, retired, or not available to this account.
+const MODEL_TEXT = /model unavailable|model\b[^.]{0,60}(?:not found|does not exist|is not available|not supported|deprecated)|not_found_error/i
 // A run waiting to retry: `until` is when OpenCode retries by itself.
 export type Waiting = Failure & { until: number }
 export type Failure = { attempt: string; cause: Cause; text: string; message: string; model: string | null }
@@ -33,10 +43,15 @@ type StructuredError = { type: string; message: string; status?: number }
 
 export function causeOf(error: StructuredError): { cause: Cause; resumable: boolean } {
   if (error.type === 'provider.content-filter') return { cause: 'blocked', resumable: true }
-  if (error.type === 'provider.auth' || error.status === 401) return { cause: 'login', resumable: true }
+  if (error.type === 'provider.auth' || error.status === 401 || LOGIN_TEXT.test(error.message)) return { cause: 'login', resumable: true }
+  // 403: about who asks, not what was asked.
+  if (ACCOUNT_TYPES.has(error.type) || error.status === 402 || error.status === 403 || ACCOUNT_TEXT.test(error.message)) return { cause: 'account', resumable: true }
   // A conversation ending on the model's own message: the note is a new user turn, which fixes it.
   if (/prefill/i.test(error.message)) return { cause: 'request', resumable: true }
-  if (error.type === 'provider.invalid-request' || error.type === 'compaction.failed' || (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)) {
+  if (MODEL_TEXT.test(error.message)) return { cause: 'model', resumable: true }
+  // The summary is written again on a resume, and a second try often fits.
+  if (error.type === 'compaction.failed') return { cause: 'network', resumable: true }
+  if (error.type === 'provider.invalid-request' || (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)) {
     return { cause: 'request', resumable: false }
   }
   return { cause: 'network', resumable: true }
@@ -60,6 +75,16 @@ export function failureMessage({ failure, models, first = [] }: { failure: Failu
     const content = `${failure.text}\n${asSubtext('The provider blocked this reply, so the same model would be blocked again. Pick another model to resume on.')}`
     if (others.length === 0) return textOnly(content)
     return { content, components: [selectRow({ customId: id('blocked'), placeholder: 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] }
+  }
+  if (cause === 'account' || cause === 'model') {
+    const others = resumeModels({ models, first, blocked: failure.model })
+    const why = cause === 'account'
+      ? 'The account is out of credit or at its limit. Resume once it is topped up or has reset, or carry on with another model.'
+      : 'This model is not available. Pick another model to carry on.'
+    const select = others.length ? [selectRow({ customId: id(cause), placeholder: cause === 'account' ? 'Switch model' : 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : []
+    const resume = cause === 'account' ? [buttonRow([button({ customId: id('account'), label: 'Resume', style: ButtonStyle.Primary })])] : []
+    if (resume.length + select.length === 0) return textOnly(`${failure.text}\n${asSubtext(why)}`)
+    return { content: `${failure.text}\n${asSubtext(why)}`, components: [...resume, ...select] }
   }
   if (cause === 'login') {
     return { content: `${failure.text}\n${asSubtext('The login expired. Log in again, then resume.')}`, components: [buttonRow([button({ customId: id('login'), label: 'How to log in' }), button({ customId: id('network'), label: 'Resume', style: ButtonStyle.Primary })])] }

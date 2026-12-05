@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { causeOf, resumeModels } from './run-resume.ts'
+import { causeOf, failureMessage, resumeModels } from './run-resume.ts'
 import { emptyView, reduce, type ThreadView } from './thread-reducer.ts'
 import { DEFAULT_PREFS } from './test/replay.ts'
 
@@ -17,7 +17,18 @@ test('causes match the failures seen in production', () => {
   expect(causeOf({ type: 'provider.auth', message: 'Refresh token expired' }).cause).toBe('login')
   expect(causeOf({ type: 'provider.auth', message: 'OAuth access token has expired.', status: 401 }).cause).toBe('login')
   expect(causeOf({ type: 'provider.invalid-request', message: 'This model does not support assistant message prefill.', status: 400 })).toEqual({ cause: 'request', resumable: true })
-  expect(causeOf({ type: 'compaction.failed', message: 'Compaction summary reached the output token limit' })).toEqual({ cause: 'request', resumable: false })
+  expect(causeOf({ type: 'compaction.failed', message: 'Compaction summary reached the output token limit' })).toEqual({ cause: 'network', resumable: true })
+  // An API key out of credit answers 400: it is the account, not the request.
+  expect(causeOf({ type: 'provider.invalid-request', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.', status: 400 })).toEqual({ cause: 'account', resumable: true })
+  expect(causeOf({ type: 'provider.unknown', message: 'You exceeded your current quota, please check your plan and billing details.', status: 429 }).cause).toBe('account')
+  expect(causeOf({ type: 'provider.quota', message: 'limit reached' }).cause).toBe('account')
+  expect(causeOf({ type: 'provider.unknown', message: 'Forbidden', status: 403 }).cause).toBe('account')
+  // A saved login that cannot renew fails at the token service with a 400.
+  expect(causeOf({ type: 'provider.unknown', message: 'Claude Pro/Max login failed: token endpoint returned 400: {"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}' }).cause).toBe('login')
+  expect(causeOf({ type: 'provider.unknown', message: 'Model unavailable: subq/subq-savant-1.4#max' }).cause).toBe('model')
+  expect(causeOf({ type: 'provider.invalid-request', message: 'model: claude-old-1 not found', status: 404 }).cause).toBe('model')
+  // A malformed request stays without a button: resuming would fail the same way.
+  expect(causeOf({ type: 'provider.invalid-request', message: 'messages.3.content: text content blocks must be non-empty', status: 400 })).toEqual({ cause: 'request', resumable: false })
   expect(causeOf({ type: 'provider.error', message: 'overloaded', status: 529 }).cause).toBe('network')
 })
 
@@ -34,7 +45,11 @@ test('a failed run shows Resume; the next run started some other way retires it'
 test('login offers the steps and Resume; a request error with no fix offers nothing', () => {
   const view = emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false })
   expect(shown(fail(view, 2_000, { type: 'provider.auth', message: 'Refresh token expired' }).effects)[0]!.ids).toEqual(['run-resume:1jk:login', 'run-resume:1jk:network'])
-  expect(shown(fail(view, 2_000, { type: 'compaction.failed', message: 'Compaction summary reached the output token limit' }).effects)[0]!.ids).toEqual([])
+  // A failed summary can be written again; a malformed request would fail the same way.
+  expect(shown(fail(view, 2_000, { type: 'compaction.failed', message: 'Compaction summary reached the output token limit' }).effects)[0]!.ids).toEqual(['run-resume:1jk:network'])
+  expect(shown(fail(view, 2_000, { type: 'provider.invalid-request', message: 'messages.3.content: text content blocks must be non-empty', status: 400 }).effects)[0]!.ids).toEqual([])
+  // Fork: an API key out of credit (a 400) gets Resume, not a bare error line.
+  expect(shown(fail(view, 2_000, { type: 'provider.invalid-request', message: 'Your credit balance is too low to access the Anthropic API.', status: 400 }).effects)[0]!.ids[0]).toBe('run-resume:1jk:account')
 })
 
 test('the resume note, seen on either chat, marks the line resumed by its presser', () => {
@@ -86,4 +101,22 @@ test('a wait caused by a bad login offers the login steps first', () => {
   const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
   const ids = shown(retry(view, 2_000, 600_000, { type: 'provider.auth', message: 'Refresh token not found or invalid' }).effects)[0]!.ids
   expect(ids.slice(0, 2)).toEqual([`run-resume:${(2_000).toString(36)}:login`, `run-resume:${(2_000).toString(36)}:wait`])
+})
+
+test('fork: a run that died on an empty account offers Resume and other models; an unavailable model offers other models', () => {
+  const models = { 'anthropic/claude-opus-5-5': { name: 'Opus' }, 'llama-5090/local-fast': { name: 'Local fast' } }
+  const failure = { attempt: 'a7', cause: 'account' as const, text: '✗ Your credit balance is too low', message: 'Your credit balance is too low', model: 'anthropic/claude-opus-5-5' }
+  const shown = failureMessage({ failure, models })
+  expect(shown.content).toContain('out of credit or at its limit')
+  const ids = JSON.stringify(shown.components)
+  expect(ids).toContain('run-resume:a7:account')
+  expect(ids).toContain('llama-5090/local-fast')
+  expect(ids).not.toContain('"value":"anthropic/claude-opus-5-5"')
+  expect(shown.components).toHaveLength(2)
+  // No other model configured: Resume alone.
+  expect(failureMessage({ failure, models: { 'anthropic/claude-opus-5-5': { name: 'Opus' } } }).components).toHaveLength(1)
+  const gone = failureMessage({ failure: { ...failure, cause: 'model' }, models })
+  expect(gone.content).toContain('This model is not available')
+  expect(gone.components).toHaveLength(1)
+  expect(JSON.stringify(gone.components)).toContain('run-resume:a7:model')
 })
