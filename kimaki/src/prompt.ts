@@ -51,7 +51,7 @@ import { addFollowers, ensureSessionMarker, forkBtw, startSession, switchAgent, 
 import { cancelSleep } from './sleeps.ts'
 import type { ScheduledRun } from './system-prompt.ts'
 import { attachmentsBlock, stripTurnContext, type PromptAttachment, type TurnContext } from './system-prompt.ts'
-import { isBusy, type UploadFile } from './thread-reducer.ts'
+import { isBusy, runningWork, type UploadFile } from './thread-reducer.ts'
 import { resolveWorkingDirectory } from './worktrees.ts'
 import type { VoiceNote } from './voice-note.ts'
 
@@ -104,6 +104,7 @@ export async function prompt(
     id = promptIdForMessage(messageId),
     echo,
     sender,
+    interrupted,
   }: {
     sessionId: string
     threadId: string
@@ -123,13 +124,15 @@ export async function prompt(
     echo?: string
     // Unset: a person typed it in Discord.
     sender?: Sender
+    // Fork (idea 1, K4): what the run this prompt stopped was doing (runningWork).
+    interrupted?: string | null
   },
 ): Promise<OpenCodeUnavailableError | OpenCodeError | void> {
   const { attached, attachments } = await splitPromptFiles(files, bot.peerDataDirs.length > 0)
   // The text stays as the user wrote it. The plugin renders the <discord-user>
   // context from this metadata into the model request only (turnContext()).
   // Fork (mirror.ts): `home` tells a peer Kimaki serving this session on another chat where the prompt was typed.
-  const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(bot.home && { home: bot.home }) }
+  const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(interrupted && { interrupted }), ...(bot.home && { home: bot.home }) }
   const result = await oc(bot, 'session.prompt', (client) =>
     client.session.prompt({
       sessionID: sessionId,
@@ -223,11 +226,13 @@ export async function steer(
     sender?: Sender
   },
 ): Promise<OpenCodeUnavailableError | OpenCodeError | void> {
+  // Read before stopping it: the run's tool lines close as it stops.
+  const work = runningWork(bot.store.getState().threads[input.threadId])
   const cancelled = await cancelPendingUi(bot, input.threadId)
   if (cancelled instanceof Error) return cancelled
   const interrupted = await interrupt(bot, input.sessionId)
   if (interrupted instanceof Error) return interrupted
-  return prompt(bot, { ...input, delivery: 'steer' })
+  return prompt(bot, { ...input, delivery: 'steer', interrupted: work })
 }
 
 export async function cancelQueuedPrompt(bot: Bot, { threadId, inboxID }: { threadId: string; inboxID: string }) {
