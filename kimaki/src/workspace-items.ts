@@ -192,7 +192,10 @@ export function createWorkspaceItems() {
       if (response instanceof Error) return refuse(`The hub did not answer: ${response.message}`)
       const body: unknown = await response.json().catch(() => null)
       const fields = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
-      if (!response.ok) return refuse(typeof fields['message'] === 'string' ? fields['message'] : typeof fields['error'] === 'string' ? fields['error'] : `The hub refused the item (${response.status}).`)
+      const said = typeof fields['message'] === 'string' ? fields['message'] : typeof fields['error'] === 'string' ? fields['error'] : null
+      // A hub from before Workspace items has no such route.
+      if (response.status === 404 && (!said || /^not found$/i.test(said))) return refuse('This Vocorum hub does not take Workspace items yet: it needs an update. Put the result in the chat or attach the file instead.')
+      if (!response.ok) return refuse(said ?? `The hub refused the item (${response.status}).`)
       return fields
     }
     if (input.op === 'close') {
