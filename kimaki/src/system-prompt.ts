@@ -722,6 +722,8 @@ const TurnContextSchema = z.object({
   threadName: z.string(),
   attachments: z.array(PromptAttachmentSchema).optional(),
   localFiles: z.array(z.string()).optional(),
+  // Fork (idea 1, K4): what the run this message cut off was doing.
+  interrupted: z.string().max(800).optional(),
 })
 export type TurnContext = z.infer<typeof TurnContextSchema>
 
@@ -739,9 +741,12 @@ export function localTimestamp(ms: number): string {
 export function turnContext(metadata: Readonly<Record<string, unknown>> | undefined): string | null {
   const parsed = TurnContextSchema.safeParse(metadata?.['discord'])
   if (!parsed.success) return null
-  const { username, userId, messageId, threadId, threadName, attachments, localFiles } = parsed.data
+  const { username, userId, messageId, threadId, threadName, attachments, localFiles, interrupted } = parsed.data
   const files = attachments ? attachmentsBlock(attachments) : localFilesBlock(localFiles ?? [])
-  return `${files}<discord-user name="${escapeAttribute(username)}" user-id="${userId}" message-id="${messageId}" thread-id="${threadId}" thread-name="${escapeAttribute(threadName)}" />`
+  const cut = interrupted
+    ? `<interrupted>This message stopped your previous run while it was doing: ${escapeAttribute(interrupted)}. Before anything else, check what state that left (finished, partly done or not started), then answer this message, then resume that work or say why you are not resuming it.</interrupted>\n`
+    : ''
+  return `${files}${cut}<discord-user name="${escapeAttribute(username)}" user-id="${userId}" message-id="${messageId}" thread-id="${threadId}" thread-name="${escapeAttribute(threadName)}" />`
 }
 
 export type VoiceCallUser = { id: string; username: string }
