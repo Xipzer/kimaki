@@ -762,7 +762,7 @@ export async function send(
 
 // `kimaki upload-to-discord`: posts local files into the session's thread (or the voice channel chat),
 // after the output already queued there. Answers once Discord has them.
-export async function upload(bot: Bot, { id, files }: { id: string; files: Array<{ path: string; name: string }> }) {
+export async function upload(bot: Bot, { id, files }: { id: string; files: Array<{ path: string; name: string }> }, signal?: AbortSignal) {
   const reserved = reservedBoardFile(files)
   if (reserved) return reserved
   const { sessionThreads, roots } = bot.store.getState()
@@ -779,7 +779,7 @@ export async function upload(bot: Bot, { id, files }: { id: string; files: Array
     if (!stat?.isFile()) return new ConfigError({ reason: `File not found: ${file.path}` })
     sized.push({ ...file, size: stat.size })
   }
-  const urls = await new Promise<Error | string[]>((settle) => bot.effects.run(threadId, [{ type: 'attachments', files: sized, settle }]))
+  const urls = await new Promise<Error | string[]>((settle) => bot.effects.run(threadId, [{ type: 'attachments', files: sized, settle, ...(signal && { signal }) }]))
   if (urls instanceof Error) return urls
   // Discord keeps attachments in upload order. The URLs let a coordinator repost the files.
   return { uploaded: files.map((file, index) => ({ name: file.name, url: urls[index] ?? null })) }
