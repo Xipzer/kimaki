@@ -4,6 +4,7 @@ import type { DeterministicMatcher } from 'opencode-deterministic-provider'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 import type { BotHandle } from './main.ts'
+import { send } from './prompt.ts'
 import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitForBotMessageContaining, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
@@ -11,7 +12,10 @@ const reply = (marker: string, text: string): DeterministicMatcher => ({ id: mar
 const silent: DeterministicMatcher = { id: 'silent-marker', priority: 50, when: { latestUserTextIncludes: 'silent-marker' }, then: { parts: [{ type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }] } }
 // Told what it cut off: only a message that stopped a run carries the note.
 const cut: DeterministicMatcher = { id: 'cut-marker', priority: 60, when: { latestUserTextRegex: 'cut-marker[\\s\\S]*<interrupted>This message stopped your previous run while it was doing: writing its answer, no tool running\\.' }, then: { parts: textParts('cut noted') } }
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
+// Who wrote it: a person, or another agent's relay with its thread's name.
+const relay: DeterministicMatcher = { id: 'relay-marker', priority: 60, when: { latestUserTextRegex: 'relay-marker[\\s\\S]*from="agent" from-thread="Relay source' }, then: { parts: textParts('relay seen as agent') } }
+const typed: DeterministicMatcher = { id: 'typed-marker', priority: 60, when: { latestUserTextRegex: 'typed-marker[\\s\\S]*from="person" />' }, then: { parts: textParts('typed seen as person') } }
+const matchers = [relay, typed, reply('relay-marker', 'relay unlabelled'), reply('typed-marker', 'typed unlabelled'), slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 1_500 }), reply('queued-marker', 'queued ok'), reply('forked-marker', 'forked ok'), silent, cut, reply('cut-marker', 'cut without a note')]
 
 let server: OpencodeTestServer
 let twin: TestTwin
@@ -84,4 +88,17 @@ test('fork: a message that stops a run tells the model what it cut off', async (
   await waitForFooter({ discord: twin.discord, threadId: thread.id })
   await twin.discord.thread(thread.id).user(TEST_USER_ID).sendMessage({ content: 'Again cut-marker' })
   await waitForBotMessageContaining({ discord: twin.discord, threadId: thread.id, text: 'cut without a note' })
+})
+
+test('fork: the model is told whether a person typed a message or another agent relayed it', async () => {
+  const before = new Set((await twin.discord.channel(twin.channelId).getThreads()).map((t) => t.id))
+  await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Relay source typed-marker' })
+  const source = await twin.discord.channel(twin.channelId).waitForThread({ timeout: 8_000, predicate: (t) => !before.has(t.id) })
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: source.id, text: 'typed seen as person' })
+  await waitForFooter({ discord: twin.discord, threadId: source.id })
+  const target = await slowThread('Relay target')
+  await waitForFooter({ discord: twin.discord, threadId: target.id })
+  const sent = await send(bot, { threadId: target.id, prompt: 'Please check relay-marker', senderSessionId: bot.store.getState().roots[source.id]! })
+  if (sent instanceof Error) throw sent
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: target.id, text: 'relay seen as agent' })
 })
