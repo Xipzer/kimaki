@@ -12,7 +12,7 @@ vi.hoisted(() => { process.env['KIMAKI_UPLOAD_PATIENCE_MS'] = '400' })
 
 import type { BotHandle } from './main.ts'
 import { runLockRoute } from './lock-routes.ts'
-import { mirrorChannel } from './mirror.ts'
+import { mirrorChannel, sweepThreadNames } from './mirror.ts'
 import { send } from './prompt.ts'
 import { TEST_USER_ID, slowTextMatcher, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
@@ -169,6 +169,12 @@ test('fork: a thread renamed on Discord is passed to the other chat\'s bot, whic
     await thread.setRateLimitPerUser(5)
     await sleep(1_000)
     expect(calls.filter((call) => call.url === 'POST /kimaki/mirror.channel')).toHaveLength(1)
+
+    // The catch-up after a start: each open thread under a project channel, with the name Discord has now.
+    const before = calls.length
+    expect(await sweepThreadNames(discord)).toBeGreaterThanOrEqual(1)
+    await waitFor({ label: 'the catch-up passed on', check: async () => calls.slice(before).find((call) => call.body.channel?.id === discordThread) ?? null })
+    expect(calls.slice(before).find((call) => call.body.channel?.id === discordThread)!.body.channel).toMatchObject({ name: 'Shop Graphics Orders', type: 11, parent_id: twin.channelId })
 
     // The hub-side bot's part: that channel goes to the hub's mirror, with the bot's credential.
     expect(await mirrorChannel({ hubUrl: `http://127.0.0.1:${port}`, token: 'machine:secret' }, told.body.channel)).toEqual({ mirrored: true })

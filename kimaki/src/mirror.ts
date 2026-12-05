@@ -372,8 +372,8 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
 //   Discord: thread, project channel or its category renamed
 //     ─▶ this (Discord-side) bot ─▶ peer bot, route `mirror.channel` ─▶ PUT /hub/mirror/channels/:id
 //
-// Only what the hub already has: project channels, their categories and the threads in them.
-export function watchRenames(bot: Bot): () => void {
+// Only what the hub already has: project channels, their categories and the session threads in them.
+export function watchRenames(bot: Bot, { sweepAfterMs = 90_000 }: { sweepAfterMs?: number } = {}): () => void {
   if (bot.hubGateway || bot.peerDataDirs.length === 0) return () => undefined
   const projectChannels = async () => new Set((await bot.db.query.channel_directories.findMany({ columns: { channel_id: true } }).catch(() => [])).map((row) => row.channel_id))
   // The name last passed on, by channel. Not the event's before and after: a rename this bot made
@@ -388,7 +388,8 @@ export function watchRenames(bot: Bot): () => void {
   const onThread = (_before: AnyThreadChannel, after: AnyThreadChannel) => {
     if (!after.parentId || !changed(after.id, after.name)) return
     void projectChannels().then((channels) => {
-      if (!channels.has(after.parentId!)) return
+      // A thread without a session is not on the hub: passing it on would create it there.
+      if (!channels.has(after.parentId!) || !bot.store.getState().roots[after.id]) return
       // The same fields as on adoption (peerThreadFor).
       fanOutToPeers(bot, 'mirror.channel', { channel: { id: after.id, guild_id: after.guildId, type: after.type, name: after.name, parent_id: after.parentId } })
       logger.log(`thread ${after.id} renamed on Discord to "${after.name}": told the other chat`)
@@ -408,10 +409,32 @@ export function watchRenames(bot: Bot): () => void {
   }
   bot.discord.on(Events.ThreadUpdate, onThread)
   bot.discord.on(Events.ChannelUpdate, onChannel)
+  // Renames made while this bot was down, or before it passed them on: once, a while after the start
+  // (the other chat's bot may still be starting). A name the hub already has changes nothing there.
+  const catchUp = setTimeout(() => void sweepThreadNames(bot, told), sweepAfterMs)
+  catchUp.unref()
   return () => {
+    clearTimeout(catchUp)
     bot.discord.off(Events.ThreadUpdate, onThread)
     bot.discord.off(Events.ChannelUpdate, onChannel)
   }
+}
+
+// Every open thread under a project channel, with the name Discord has for it now.
+export async function sweepThreadNames(bot: Bot, told = new Map<string, string>()): Promise<number> {
+  const channels = new Set((await bot.db.query.channel_directories.findMany({ columns: { channel_id: true } }).catch(() => [])).map((row) => row.channel_id))
+  let sent = 0
+  for (const channel of bot.discord.channels.cache.values()) {
+    // Only threads with a session: those are the ones the hub has. Passing on any other would create it there.
+    if (!channel.isThread() || !channel.parentId || !channels.has(channel.parentId) || channel.archived || !bot.store.getState().roots[channel.id]) continue
+    told.set(channel.id, channel.name)
+    fanOutToPeers(bot, 'mirror.channel', { channel: { id: channel.id, guild_id: channel.guildId, type: channel.type, name: channel.name, parent_id: channel.parentId } })
+    sent++
+    // Not all at once: the other bot passes each one on to the hub.
+    await new Promise((settle) => setTimeout(settle, 40))
+  }
+  if (sent > 0) logger.log(`thread names: ${sent} open thread(s) passed to the other chat`)
+  return sent
 }
 
 // The hub-side bot's part: the channel as the other chat's bot saw it goes to the hub's mirror.
