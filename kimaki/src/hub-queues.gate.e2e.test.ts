@@ -182,6 +182,12 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   expect((await items())[0].versions).toHaveLength(2)
   expect(await change({ op: 'show', id: 'never-published' })).toBeInstanceOf(Error)
 
+  // After a restart of the bot (nothing in memory) the same file is still not a new version.
+  const { createWorkspaceItems } = await import('./workspace-items.ts')
+  expect(await createWorkspaceItems().change(bot!, { op: 'put', id: 'pear-dash', threadId: thread, file: 'dash.html' } as never)).toEqual({ id: 'pear-dash', v: 2, unchanged: true })
+  expect((await items())[0].versions).toHaveLength(2)
+  expect(fs.statSync(path.join(bot!.dataDir, 'workspace-sent.json')).mode & 0o777).toBe(0o600)
+
   // A pasted key: refused here, whole, and the hub keeps the version it had.
   fs.writeFileSync(page, `<script>const key = "${['sk', 'ant', 'a'.repeat(32)].join('-')}"</script>`)
   const refused = await change({ op: 'put', file: 'dash.html' })
@@ -196,6 +202,7 @@ test.skipIf(!source)('workspace items: a page is published, gets a version only 
   expect(await change({ op: 'put', id: 'passwd', file: '/etc/hostname.md' })).toBeInstanceOf(Error)
 
   expect(await change({ op: 'close' })).toEqual({ id: 'pear-dash', closed: true })
+  expect(Object.keys(JSON.parse(fs.readFileSync(path.join(bot!.dataDir, 'workspace-sent.json'), 'utf8')))).toEqual([`${thread}/pear-notes`])
   expect((await items()).map((item) => item.id)).toEqual(['pear-notes'])
 
   // The agent's own tool, in a turn of this thread: the destination comes from the session, not from its input.
