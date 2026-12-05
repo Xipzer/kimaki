@@ -8,6 +8,8 @@
 //        folder, and no secret in its text (the hub's own rule, so no chat ever gets a refused file)
 //     ─▶ this bot is on a hub ─ yes ─▶ PUT /hub/workspace/:thread/items/:id   (DELETE to close)
 //                             └ no ──▶ the same call on each peer bot that is (route `workspace.copy`)
+//     ─▶ a bot on Discord shows the item as one message with the file attached, edited in place
+//        for each version and deleted on close (Discord has no Workspace)
 //
 // A file whose bytes did not change is not sent again, so a page that is saved often adds no versions.
 // `bind` keeps an item in step with its file: the bot that owns the session watches the file and
@@ -17,7 +19,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { ButtonInteraction } from 'discord.js'
+import { DiscordAPIError, GuildPremiumTier, MessageFlags, RESTJSONErrorCodes, type ButtonInteraction } from 'discord.js'
 import { z } from 'zod'
 
 import { oc, readMarker, type Bot } from './bot.ts'
@@ -42,6 +44,8 @@ export const itemInput = z
     file: z.string().min(1).optional(),
     show: z.boolean().optional(),
     bind: z.boolean().optional(),
+    // From the owning bot to its peer: the version the hub gave, for the other chat's copy.
+    v: z.number().int().positive().optional(),
   })
   .strict()
   .refine((x) => !!x.sessionId !== !!x.threadId, 'Specify just one root session or thread.')
@@ -121,6 +125,16 @@ export async function inspectFile({ absolute, text }: { absolute: string; text: 
 }
 
 type Target = { threadId: string; session: string; directory: string }
+
+// The other chat's copy is waited for this long; it goes on after that.
+const COPY_PATIENCE_MS = 20_000
+const within = <T>(ms: number, work: Promise<T>): Promise<T | null> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work, new Promise<null>((settle) => { timer = setTimeout(() => settle(null), ms); timer.unref() })]).finally(() => clearTimeout(timer))
+}
+const gone = (error: unknown) => error instanceof DiscordAPIError && (error.code === RESTJSONErrorCodes.UnknownMessage || error.code === RESTJSONErrorCodes.UnknownChannel)
+// What Discord takes as one file, by the server's boost level.
+const DISCORD_FILE_MIB: Partial<Record<GuildPremiumTier, number>> = { [GuildPremiumTier.Tier2]: 50, [GuildPremiumTier.Tier3]: 100 }
 
 // The root session thread the item belongs to. `replica`: this bot shows a session another bot of
 // this machine owns (the other chat of a mirrored session).
@@ -288,6 +302,75 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     return { id: input.id, v, ...(show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }) }
   }
 
+  // Discord's copy of an item: one message of this bot with the file attached, edited in place
+  // for each version. What was posted is kept in the data folder, like what was sent to the hub.
+  type Posted = { message: string; digest: string; v: number; title: string | null }
+  let posted: Map<string, Posted> | null = null
+  const postedFile = (bot: Pick<Bot, 'dataDir'>) => path.join(bot.dataDir, 'workspace-posted.json')
+  const postedItems = (bot: Pick<Bot, 'dataDir'>): Map<string, Posted> => {
+    if (posted) return posted
+    posted = new Map()
+    try {
+      const saved: unknown = JSON.parse(fs.readFileSync(postedFile(bot), 'utf8'))
+      for (const [key, entry] of saved && typeof saved === 'object' ? Object.entries(saved) : []) {
+        const { message, digest, v, title } = (entry ?? {}) as Partial<Posted>
+        if (typeof message === 'string' && /^\d{1,20}$/.test(message) && typeof digest === 'string' && typeof v === 'number') posted.set(key, { message, digest, v, title: typeof title === 'string' ? title : null })
+      }
+    } catch {
+      // Nothing posted yet.
+    }
+    return posted
+  }
+  const keepPosted = (bot: Pick<Bot, 'dataDir'>) => {
+    try {
+      const temp = `${postedFile(bot)}.${process.pid}.tmp`
+      fs.writeFileSync(temp, JSON.stringify(Object.fromEntries(postedItems(bot))), { mode: 0o600 })
+      fs.renameSync(temp, postedFile(bot))
+    } catch (error) {
+      logger.warn('could not keep what was posted', error)
+    }
+  }
+  async function post(bot: Bot, t: Target, input: ItemInput): Promise<Error | ItemReceipt> {
+    const key = `${t.threadId}/${input.id}`
+    const all = postedItems(bot)
+    const before = all.get(key)
+    try {
+      const thread = await bot.discord.channels.fetch(t.threadId)
+      if (!thread?.isThread()) return refuse('This session has no thread on Discord.')
+      if (input.op === 'close') {
+        if (before) await thread.messages.delete(before.message).catch((error: unknown) => (gone(error) ? null : Promise.reject(error)))
+        if (all.delete(key)) keepPosted(bot)
+        return { id: input.id, closed: true }
+      }
+      // Asking him to look is the hub's: Discord has the message already.
+      if (input.file === undefined) return { id: input.id, ...(before && { v: before.v }) }
+      const file = await resolveItemFile({ directory: t.directory, file: input.file })
+      if (file instanceof Error) return file
+      const title = input.title ?? before?.title ?? null
+      if (title && maskSecrets(title) !== title) return refuse('The title holds what looks like a secret. Change it and publish again.')
+      const { digest, secret } = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
+      if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
+      if (before && before.digest === digest && before.title === title) return { id: input.id, v: before.v, unchanged: true }
+      const v = input.v ?? (before?.v ?? 0) + 1
+      const fits = file.size <= (DISCORD_FILE_MIB[thread.guild.premiumTier] ?? 10) * 1024 * 1024
+      const body = {
+        content: `Workspace · ${title ?? input.id} · v${v}${fits ? '' : ` · too large for Discord (${Math.ceil(file.size / 1024 / 1024)} MB), open it on Vocorum`}`.slice(0, 2000),
+        allowedMentions: { parse: [] },
+        flags: MessageFlags.SuppressEmbeds as const,
+        files: fits ? [{ attachment: file.absolute, name: `${input.id}${path.extname(file.absolute).toLowerCase()}` }] : [],
+      }
+      // A message he deleted is posted anew.
+      const edited = before ? await thread.messages.edit(before.message, { ...body, attachments: [] }).catch((error: unknown) => (gone(error) ? null : Promise.reject(error))) : null
+      const message = edited ?? (await thread.send(body))
+      all.set(key, { message: message.id, digest, v, title })
+      keepPosted(bot)
+      logger.log(`posted item ${input.id} v${v} in Discord thread ${t.threadId}`)
+      return { id: input.id, v }
+    } catch (error) {
+      return refuse(`Discord did not take the item: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}`)
+    }
+  }
+
   // Items bound to their file, by `<thread>/<item>`: kept in the data folder of the bot that owns
   // the session, so a restart goes on watching.
   type Bound = { session: string; directory: string; file: string }
@@ -390,27 +473,42 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
   }
 
   async function publish(bot: Bot, t: Target, input: ItemInput): Promise<Error | ItemReceipt> {
-    if (bot.hubGateway) return hub(bot, t, input)
+    const { sessionId: _session, threadId: _thread, callerSessionId: _caller, v: _v, ...rest } = input
+    if (bot.hubGateway) {
+      const done = await hub(bot, t, input)
+      // The other chat's copy: wanted, never what the publish stands on.
+      if (!(done instanceof Error) && (input.op === 'close' || input.file !== undefined)) {
+        await within(COPY_PATIENCE_MS, Promise.all(bot.peerDataDirs.map((dir) => peerCall(dir, { ...rest, sessionId: t.session, ...(done.v && { v: done.v }) }))))
+      }
+      return done
+    }
     if (bot.peerDataDirs.length === 0) return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
     let receipt: ItemReceipt | null = null
     let failure = 'The Kimaki on the hub is unavailable. Retry later.'
     for (const dir of bot.peerDataDirs) {
-      const { sessionId: _session, threadId: _thread, callerSessionId: _caller, ...rest } = input
       const result = await peerCall(dir, { ...rest, sessionId: t.session })
       const data = result?.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null
       if (result?.ok && data && typeof data['id'] === 'string') receipt = data as ItemReceipt
       else if (data && typeof data['error'] === 'string') failure = data['error']
     }
-    return receipt ?? refuse(failure)
+    if (!receipt) return refuse(failure)
+    const here = post(bot, t, { ...input, ...(receipt.v && { v: receipt.v }) }).then((result) => {
+      if (result instanceof Error) logger.warn(`item ${input.id} of thread ${t.threadId} is on the hub, not on Discord: ${result.message}`)
+    })
+    await within(COPY_PATIENCE_MS, here)
+    return receipt
   }
 
-  // A peer bot on the hub, asked by the bot that owns the session.
+  // A peer bot, asked by the bot that owns the session: on the hub it publishes the item, on
+  // Discord it posts the file.
   async function copy(bot: Bot, input: ItemInput): Promise<Error | ItemReceipt> {
-    if (!bot.hubGateway) return refuse('This Kimaki is not on a Vocorum hub.')
     const { bind: _bind, ...rest } = input
     const t = await target(bot, rest, true)
     if (t instanceof Error) return t
-    return hub(bot, t, rest)
+    if (bot.hubGateway) return hub(bot, t, rest)
+    const here = await post(bot, t, rest)
+    if (here instanceof Error) logger.warn(`item ${input.id} of thread ${t.threadId} was not posted on Discord: ${here.message}`)
+    return here
   }
 
   // Watches again what was bound before the restart.
