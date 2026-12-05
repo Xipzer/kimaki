@@ -21,6 +21,7 @@ import type { Ingress } from './ingress.ts'
 import type { HubQueues } from './hub-queues.ts'
 import type { HubLive } from './hub-live.ts'
 import type { WorkspaceBoards } from './workspace-board.ts'
+import type { WorkspaceItems } from './workspace-items.ts'
 import { createLogger } from './logger.ts'
 import type { OpenCodeClient, OpencodeConnection } from './opencode-server.ts'
 import type { Route } from './routes.ts'
@@ -56,6 +57,8 @@ export type BotFeatures = {
   voiceCalls: VoiceCalls
   ingress: Ingress
   boards: WorkspaceBoards
+  // Fork (workspace-items.ts): pages and documents an agent publishes beside its thread.
+  items: WorkspaceItems
   queues: HubQueues
   live: HubLive
 }
