@@ -654,6 +654,11 @@ function applyRoot(context: Context & { event: V2Event }) {
       closeThinking(context)
       endCompaction(context)
       if (draft.turn) emitFooter({ ...context, turn: draft.turn, at: event.created, notify: !draft.turn.slept })
+      // Fork (idea 1, K6): the model ran and ended with nothing shown, no text and no tool line. Said
+      // once, so a thread never looks like it is still working when it has stopped.
+      if (draft.turn?.model && draft.lastKind === null && !draft.turn.texted && !draft.turn.slept && !draft.coordinator) {
+        emit({ type: 'send', text: asSubtext('The agent ended this turn without a reply.') })
+      }
       draft.turn = null
       draft.lastKind = null
       emit({ type: 'viewed', sessionId: draft.sessionId, idle: event.created })
