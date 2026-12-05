@@ -469,7 +469,13 @@ export function threadForMirror(thread: AnyThreadChannel): Record<string, unknow
 export async function mirrorChannel(bot: Pick<Bot, 'hubUrl' | 'token'>, channel: Record<string, unknown>): Promise<{ mirrored: boolean }> {
   const id = channel['id']
   if (!bot.hubUrl || typeof id !== 'string' || !/^\d{1,20}$/.test(id)) return { mirrored: false }
-  return { mirrored: await hubPut(bot, `/hub/mirror/channels/${id}`, channel) }
+  // `known=1`: only a channel the hub already has is written (404 otherwise, nothing made). A hub
+  // from before that ignores it, which is why only session threads are passed on (watchRenames).
+  const response = await fetch(`${bot.hubUrl}/hub/mirror/channels/${id}?known=1`, {
+    method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(channel), signal: AbortSignal.timeout(30_000),
+  }).catch((error: Error) => error)
+  if (response instanceof Error || (!response.ok && response.status !== 404)) logger.warn(`hub mirror of channel ${id} failed: ${response instanceof Error ? response.message : response.status}`)
+  return { mirrored: !(response instanceof Error) && response.ok }
 }
 
 // Like fanOutToPeers, for a caller that waits: true when a peer bot took it.
