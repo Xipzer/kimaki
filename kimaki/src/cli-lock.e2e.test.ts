@@ -285,6 +285,8 @@ test('CLI help documents the supported P7 commands', async () => {
         --title <title>                 Title shown for the item (kept from the last version when left out)
         --kind <kind>                   html (one self-contained page) or doc; taken from the file name when left out
         --show                          With put: also ask the reader to look. It never opens anything by itself
+        --bind                          With put: publish the file again after each save (ten quiet seconds). --unbind stops it
+        --unbind                        With put: stop publishing on save
 
       login <provider>                  Connect a provider using OpenCode integration credentials
         --data-dir <path>               Data directory (default: ~/.kimaki)
