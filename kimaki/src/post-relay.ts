@@ -74,12 +74,12 @@ export function postChunks(text: string, limit = TEXT_LIMIT): string[] {
 }
 
 export const POST_INSTRUCTIONS = [
-  'Relay without a run (`kimaki post`): to tell another thread something it does not need to act on (landed, done,',
-  'heads-up), or to put a question or a choice in front of Xipz in an orchestrator thread, run',
-  "`kimaki post --thread <id> --text '...' [--button 'Label[:color]'] [--file <path>]` instead of `kimaki send`.",
-  'It shows in that thread on Discord and Vocorum without waking its agent. His clicks on its buttons and his',
-  'replies to it come back to you as a new prompt. Use `kimaki send` only when the receiving agent must do or answer',
-  'something itself. `kimaki send --fyi` is the same as a post.',
+  'Messages for Xipz without a run (`kimaki post`): when you need his input (a question or a choice) or have a result he',
+  "must see, and it belongs in another thread he reads (an orchestrator thread), run `kimaki post --thread <id> --text '...'",
+  "[--button 'Label[:color]'] [--file <path>]` instead of `kimaki send`. It shows there on Discord and Vocorum without",
+  'waking that thread\'s agent; his clicks on its buttons and his replies to it come back to you as a new prompt.',
+  'Never use it to tell another agent something, not even an FYI: use `kimaki send`, so the receiving agent has it in its',
+  'context.',
 ].join('\n')
 
 export type PostInput = {
