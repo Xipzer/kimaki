@@ -33,6 +33,8 @@ import { conversationTyping, isBusy, turnTexted, workersTyping } from './thread-
 import { worktreeName } from './worktrees.ts'
 import { boardInput, chooseInput } from './workspace-board.ts'
 import { claimPost, post, relayOn, setRelay } from './post-relay.ts'
+import { secretNames, SECRET_NAME, useSecrets } from './secrets.ts'
+import { rememberSecret } from './secret-mask.ts'
 import { itemInput } from './workspace-items.ts'
 
 type LockRoute<S extends z.ZodType, R> = {
@@ -511,6 +513,34 @@ export const lockRoutes = {
       targetSessionId: text('targetSessionId').optional(),
     }, { error: 'Expected a post object' }),
     run: async (bot, input) => post(bot, input),
+  }),
+  // Fork (secrets.ts): the Vocorum vault. The thread is the agent's own (its session), or the one a peer forwards.
+  'secret.use': route({
+    input: z.object({
+      names: z.array(z.string().regex(SECRET_NAME, { error: 'Secret names are letters, digits and _' })).min(1, { error: 'Name at least one secret' }).max(20),
+      threadId: text('threadId').optional(),
+      sessionId: text('sessionId').optional(),
+    }),
+    run: async (bot, { names, threadId, sessionId }) => {
+      const thread = threadId ?? (sessionId ? bot.store.getState().sessionThreads[sessionId] : undefined)
+      if (!thread) return new ConfigError({ reason: 'Run it from an agent shell (its thread decides which secrets it may use)' })
+      return useSecrets(bot, { names, threadId: thread })
+    },
+  }),
+  'secret.names': route({
+    input: z.object({ threadId: text('threadId').optional(), sessionId: text('sessionId').optional() }),
+    run: async (bot, { threadId, sessionId }) => {
+      const thread = threadId ?? (sessionId ? bot.store.getState().sessionThreads[sessionId] : undefined)
+      if (!thread) return new ConfigError({ reason: 'Run it from an agent shell (its thread decides which secrets it may use)' })
+      return { names: await secretNames(bot, thread) }
+    },
+  }),
+  'secret.remember': route({
+    input: z.object({ values: z.record(z.string(), z.string()) }),
+    run: async (_bot, { values }) => {
+      for (const [name, value] of Object.entries(values)) rememberSecret(name, value)
+      return { remembered: Object.keys(values).length }
+    },
   }),
   // Both copies of a post take one choice (post-relay.ts claim).
   'post.claim': route({
