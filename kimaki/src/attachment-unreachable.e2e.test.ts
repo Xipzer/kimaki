@@ -3,7 +3,10 @@
 // file is missing, and the user sees which file was left out, without its signed URL.
 
 import fs from 'node:fs'
-import { afterAll, beforeAll, expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+
+// Before the bot code loads: the retries of the unreachable file wait milliseconds, not seconds.
+vi.hoisted(() => { process.env['KIMAKI_DOWNLOAD_RETRY_SCALE'] = '0.001' })
 
 import type { BotHandle } from './main.ts'
 import {
