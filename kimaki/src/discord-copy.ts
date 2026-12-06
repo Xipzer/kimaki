@@ -5,7 +5,9 @@
 //        ─▶ lock route `copy.settings` of the Discord-side bot (same body)
 //   Discord-side bot: copyAllowed(thread) ─▶ adoption (mirror.ts), effects (effects.ts), typed messages (ingress.ts)
 //
-// A thread with no entry follows its channel, a channel follows the hub. Unknown settings (no hub, not read yet): on.
+// A thread with no entry follows its channel, a channel follows the hub. The last settings received are kept
+// (<dataDir>/discord-copy.json) and hold while the hub does not answer, also across restarts; only a bot that never
+// had any counts as on.
 // Ids are the hub's: the same as Discord's for imported channels and their threads; a Discord thread this bot made
 // for a hub thread keeps the hub ids it was made for (<dataDir>/hub-threads.json).
 
@@ -27,7 +29,7 @@ const state = new Map<string, { settings: CopySettings | null; map: Map<string, 
 function of(bot: Pick<Bot, 'dataDir'>) {
   const key = path.resolve(bot.dataDir)
   let entry = state.get(key)
-  if (!entry) state.set(key, (entry = { settings: null, map: null }))
+  if (!entry) state.set(key, (entry = { settings: loadSaved(bot.dataDir), map: null }))
   return entry
 }
 
@@ -44,6 +46,15 @@ export function resolveCopy(settings: CopySettings | null, { thread, channel }: 
   if (thread && thread in settings.channels) return settings.channels[thread]!
   if (channel && channel in settings.channels) return settings.channels[channel]!
   return settings.hub
+}
+
+const settingsFile = (dataDir: string) => path.join(dataDir, 'discord-copy.json')
+function loadSaved(dataDir: string): CopySettings | null {
+  try {
+    return parseCopySettings(JSON.parse(fs.readFileSync(settingsFile(dataDir), 'utf8')))
+  } catch {
+    return null
+  }
 }
 
 const mapFile = (dataDir: string) => path.join(dataDir, 'hub-threads.json')
@@ -87,6 +98,7 @@ export function copyAllowedForHub(bot: Pick<Bot, 'dataDir'>, ids: HubIds): boole
 export async function applyCopySettings(bot: Bot, settings: CopySettings): Promise<{ applied: true }> {
   const before = of(bot).settings
   of(bot).settings = settings
+  await fs.promises.writeFile(settingsFile(bot.dataDir), `${JSON.stringify(settings)}\n`, { mode: 0o600 }).catch((error: Error) => logger.warn('save discord-copy.json', error))
   logger.log(`Discord copy: hub ${settings.hub ? 'on' : 'off'}, ${Object.values(settings.channels).filter((on) => !on).length} channel(s) or thread(s) off`)
   if (before && JSON.stringify(before) !== JSON.stringify(settings)) bot.eventLoop.reconsiderIgnored?.()
   if (!settings.hub || Object.values(settings.channels).includes(false)) void learnHubThreads(bot)
