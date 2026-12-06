@@ -10,7 +10,8 @@ import { wrapJsonSchema, type Goke } from 'goke'
 import dedent from 'string-dedent'
 
 import { callBot } from '../lock-server.ts'
-import { action, DATA_DIR_HELP, dataDirOrDefault, discordApi, fail, isThread, printRows, SESSION_HELP, targetOrEnv } from './shared.ts'
+import { action, DATA_DIR_HELP, dataDirOrDefault, discordApi, fail, isThread, parseTarget, printRows, SESSION_HELP, targetOrEnv } from './shared.ts'
+import { pathToFileURL } from 'node:url'
 
 // From an agent shell the bot waits for this shell's tool line, so the UI posts after it.
 function agentShell() {
@@ -47,6 +48,32 @@ export function registerAgentUiCommands(cli: Goke) {
       const result = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'buttons', input })
       if (result instanceof Error) fail(result)
       process.stdout.write(`${buttonsShown({ texted: result.data.texted })}\n`)
+    })
+
+  // Fork (idea 25, post-relay.ts).
+  cli.command('post', 'Post in another thread without starting a run there; clicks and replies come back to your thread')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('--thread <id>', 'Thread to post in (ID or URL)')
+    .option('-t, --text <text>', 'Message text')
+    .option('-b, --button <spec>', wrapJsonSchema<string[]>({ type: 'array', items: { type: 'string' }, description: 'Repeatable, up to 5: Label[:white|blue|green|red]' }))
+    .option('-f, --file <path>', wrapJsonSchema<string[]>({ type: 'array', items: { type: 'string' }, description: 'Attach a local file (repeatable)' }))
+    .option('--from-session <id>', 'Origin session or thread (default: this agent shell\'s session)')
+    .action(async (options) => {
+      const target = parseTarget(String(options.thread ?? ''))
+      const threadId = target instanceof Error ? undefined : target.threadId
+      if (!threadId) fail(new Error('Pass --thread <thread ID or URL>'))
+      const from = options.fromSession ? parseTarget(String(options.fromSession)) : null
+      if (from instanceof Error) fail(from)
+      const origin = from ? (from.threadId ? { originThreadId: from.threadId } : { originSessionId: from.sessionId! }) : process.env['OPENCODE_SESSION_ID'] ? { originSessionId: process.env['OPENCODE_SESSION_ID'] } : {}
+      const files = (options.file ?? []).map((file) => ({ uri: pathToFileURL(path.resolve(file)).href, name: path.basename(file) }))
+      await action({ route: 'post', dataDir: options.dataDir, input: { threadId, text: options.text ?? '', buttons: options.button ?? [], files, ...origin } })
+    })
+
+  cli.command('post-relay [state]', 'Show or set the post relay of this bot: on lets agents post without a run (kimaki post, send --fyi)')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .action(async (state, options) => {
+      if (state !== undefined && state !== 'on' && state !== 'off') fail(new Error('Use on or off'))
+      await action({ route: 'post.relay', dataDir: options.dataDir, input: state === undefined ? {} : { on: state === 'on' } })
     })
 
   cli.command('upload-request', 'Ask for file uploads; waits up to 6 minutes. Shell timeout must be 10 minutes')
