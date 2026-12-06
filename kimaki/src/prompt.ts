@@ -44,6 +44,7 @@ import type { SendInput } from './lock-routes.ts'
 import { discordMessageId, formatEcho, queuedItems } from './queue.ts'
 import { noAnswerError, parseRemoteResult, remoteEnvelope, promptFilePath, REMOTE_TIMEOUT_MS, type RemoteResult } from './remote-send.ts'
 import { parseTextMessage, type Route } from './routes.ts'
+import { syncPostInstructions } from './post-relay.ts'
 import { allMessages } from './session-events.ts'
 import { linkRemote, recordPromptLinks, sourceLine } from './session-links.ts'
 import { addFollowers, agentSelection, ensureSessionMarker, forkBtw, isSessionGone, liveProject, replaceGoneSession, startSession, switchAgent, switchModel, withVariant, conversationProject } from './sessions.ts'
@@ -547,6 +548,8 @@ export async function dispatch(
   const sessionId = replaced ?? bound
   // Fork: the sending session and sessions the text names become linked sessions (session-links.ts).
   await recordPromptLinks(bot, { sessionId, text: routeText(route), senderSessionId: sender?.sessionId })
+  // Fork (post-relay.ts): `kimaki post` is explained to the agent while the relay is on.
+  await syncPostInstructions(bot, sessionId)
   const project = replaced ? await conversationProject(bot, conversation) : found
   if (project instanceof Error) return project
   const marked = await ensureSessionMarker(bot, {
@@ -725,7 +728,7 @@ async function followUpModel(
 export async function send(
   bot: Bot,
   input: SendInput,
-  { localOnly = false, task, shownIn, clicked, username }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string; clicked?: boolean; username?: string } = {},
+  { localOnly = false, task, shownIn, clicked, username, person = false }: { localOnly?: boolean; task?: ScheduledRun; shownIn?: string; clicked?: boolean; username?: string; person?: boolean } = {},
 ) {
   const reserved = reservedBoardFile(input.files)
   if (reserved) return reserved
@@ -752,7 +755,8 @@ export async function send(
   const fromThreadId = input.senderSessionId ? bot.store.getState().sessionThreads[input.senderSessionId] : input.sourceThreadId
   const fromChannel = fromThreadId ? bot.discord.channels.cache.get(fromThreadId) : undefined
   const fromThread = fromChannel && 'name' in fromChannel && typeof fromChannel.name === 'string' ? fromChannel.name : undefined
-  const sender: Sender = {
+  // Fork (post-relay.ts): `person`, a person's reply to a post, forwarded to the post's origin as their message.
+  const sender: Sender | undefined = person ? undefined : {
     ...(input.senderSessionId && { sessionId: input.senderSessionId }), ...(input.wait !== undefined && { waitUntil: Date.now() + input.wait * 1000 }), ...(clicked && { clicked: true as const }),
     kind, ...(kind === 'agent' && fromThread && { fromThread }),
   }

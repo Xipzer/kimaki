@@ -51,6 +51,7 @@ import { primaryAgents, startCoordinator, startSession } from './sessions.ts'
 import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceMediaType, type AttachmentLike } from './voice.ts'
 import { attachmentName, type VoiceNote } from './voice-note.ts'
 import { createDeliveries, withDelivery } from './delivery.ts'
+import { isPost, routePostReply } from './post-relay.ts'
 
 const logger = createLogger('INGRESS')
 // Fork (delivery.ts): the send choice a Vocorum hub puts beside a message.
@@ -319,6 +320,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     })
     return
   }
+  // Fork (post-relay.ts): a post never starts a run, from this bot or another machine's.
+  if (isPost(message)) return
   if (message.author.id === bot.discord.user?.id) {
     return handleRemoteEnvelope(bot, { message, channelId, threadId: thread?.id ?? null })
   }
@@ -364,6 +367,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     await message.reply({ content: formatError(`Could not download ${missing.join(', ')}. Sent your message without ${missing.length === 1 ? 'it' : 'them'}; attach ${missing.length === 1 ? 'it' : 'them'} again if needed.`), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
     if (!voice && !message.content.trim() && missing.length === files.length) return
   }
+  // Fork (post-relay.ts): a reply to a post goes to the agent that posted it, not to this thread's agent.
+  if (thread && !voice && (await routePostReply(bot, message, files))) return
   const directory = sessionId && voice ? await workingDirectory(bot, { sessionId, projectDirectory: project.directory }) : project.directory
   if (directory instanceof Error) return routeError(directory)
   const spoken = voice && status
