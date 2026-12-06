@@ -120,3 +120,15 @@ test('fork: a run that died on an empty account offers Resume and other models; 
   expect(gone.components).toHaveLength(1)
   expect(JSON.stringify(gone.components)).toContain('run-resume:a7:model')
 })
+
+test('fork: Resume and Retry now are green (go actions), How to log in stays grey', async () => {
+  const { ButtonStyle } = await import('discord.js')
+  const { waitingMessage } = await import('./run-resume.ts')
+  const failure = { attempt: 'a9', cause: 'network' as const, text: '✗ ECONNRESET', message: 'ECONNRESET', model: null }
+  const resume = JSON.stringify(failureMessage({ failure, models: {} }).components)
+  expect(resume).toContain('Resume')
+  expect(resume).toContain(`"style":${ButtonStyle.Success}`)
+  const waiting = JSON.stringify(waitingMessage({ waiting: { attempt: 'a9', cause: 'login', text: 'retrying', model: null, until: 0 } as never, models: {} }).components)
+  expect(waiting).toContain(`"custom_id":"run-resume:a9:wait","label":"Retry now","style":${ButtonStyle.Success}`)
+  expect(waiting).toContain(`"label":"How to log in","style":${ButtonStyle.Secondary}`)
+})

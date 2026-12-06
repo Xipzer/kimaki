@@ -65,7 +65,7 @@ import { SKIPPED_COMMANDS, threadRoutes } from './commands/thread-commands.ts'
 import { worktreeRoutes } from './commands/worktree-commands.ts'
 import { ConfigError, DiscordError } from './errors.ts'
 import { asSubtext } from './format-parts.ts'
-import { canUseKimaki, voiceRetryRoutes } from './ingress.ts'
+import { interactionCanUseKimaki, voiceRetryRoutes } from './ingress.ts'
 import { queueActionRoutes } from './hub-queues.ts'
 import { runResumeRoutes } from './run-resume-press.ts'
 import { itemActionRoutes } from './workspace-items.ts'
@@ -550,7 +550,7 @@ export function registerSlashCommands(
     if (project instanceof Error) return logger.warn(project)
     if (!project) return
     const guild = interaction.guild ?? (await discord.guilds.fetch(interaction.guildId).catch(() => null))
-    if (!guild || !(await canUseKimaki(bot, { guild, userId: interaction.user.id }))) {
+    if (!guild || !(await interactionCanUseKimaki(bot, { guild, member: interaction.member, userId: interaction.user.id }))) {
       if (interaction.isAutocomplete()) return respondChoices(interaction, [])
       if (interaction.isRepliable()) {
         await interaction.reply({ content: 'You do not have permission to use Kimaki', flags: MessageFlags.Ephemeral })
