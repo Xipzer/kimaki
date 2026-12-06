@@ -32,6 +32,7 @@ import { createSleep, sleepsWarm } from './sleeps.ts'
 import { conversationTyping, isBusy, turnTexted, workersTyping } from './thread-reducer.ts'
 import { worktreeName } from './worktrees.ts'
 import { boardInput, chooseInput } from './workspace-board.ts'
+import { post, relayOn, setRelay } from './post-relay.ts'
 import { itemInput } from './workspace-items.ts'
 
 type LockRoute<S extends z.ZodType, R> = {
@@ -494,6 +495,24 @@ export const lockRoutes = {
       const thread = state.sessionThreads[sessionId]
       return { texted: turnTexted(thread ? state.threads[thread] : undefined) }
     },
+  }),
+  // Fork (idea 25, post-relay.ts): `kimaki post`, a message in another thread with no run there.
+  post: route({
+    input: z.object({
+      threadId: text('threadId'),
+      text: z.string({ error: 'text must be a string' }).default(''),
+      buttons: z.array(z.union([buttonSpec, z.object({ label: z.string().min(1).max(80), color: z.enum(['white', 'blue', 'green', 'red']) })]), { error: 'buttons must be a list' })
+        .max(5, { error: 'Use at most 5 --button flags' }).default([]),
+      files: z.array(z.object({ uri: z.string(), name: z.string() }), { error: 'files must contain uri and name strings' }).default([]),
+      originSessionId: text('originSessionId').optional(),
+      originThreadId: text('originThreadId').optional(),
+      mirrored: z.boolean().optional(),
+    }, { error: 'Expected a post object' }),
+    run: async (bot, input) => post(bot, input),
+  }),
+  'post.relay': route({
+    input: z.object({ on: z.boolean().optional() }, { error: 'Expected { on }' }),
+    run: async (bot, { on }) => (on === undefined ? { on: relayOn(bot.dataDir) } : setRelay(bot.dataDir, on)),
   }),
   // Fork (mirror.ts): the peer Kimaki says a prompt typed there was edited or deleted.
   // Fork (mirror.ts watchRenames): a channel renamed on the other chat's service.
