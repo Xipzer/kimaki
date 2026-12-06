@@ -555,8 +555,8 @@ async function renderTasks(bot: Bot, { notice, guildId }: { notice: string | nul
       {
         type: ComponentType.ActionRow,
         components: [
-          ...(task.status === 'planned' ? [{ type: ComponentType.Button as const, style: ButtonStyle.Primary as const, label: 'Run now', custom_id: `${TASK_RUN_PREFIX}${task.id}` }] : []),
-          { type: ComponentType.Button, style: ButtonStyle.Secondary, label: 'Delete', custom_id: `${TASK_DELETE_PREFIX}${task.id}` },
+          ...(task.status === 'planned' ? [{ type: ComponentType.Button as const, style: ButtonStyle.Success as const, label: 'Run now', custom_id: `${TASK_RUN_PREFIX}${task.id}` }] : []),
+          { type: ComponentType.Button, style: ButtonStyle.Danger, label: 'Delete', custom_id: `${TASK_DELETE_PREFIX}${task.id}` },
         ],
       },
     ]

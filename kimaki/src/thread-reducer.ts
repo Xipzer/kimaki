@@ -855,7 +855,7 @@ const BUTTON_STYLES = { white: ButtonStyle.Secondary, blue: ButtonStyle.Primary,
 
 function showAgentPrompt({ draft, emit, prompt }: Pick<Context, 'draft' | 'emit'> & { prompt: AgentPrompt }) {
   const buttons = prompt.buttons?.map((item, index) => button({ customId: `action_button:${prompt.id}:${index}`, label: item.label, style: BUTTON_STYLES[item.color] }))
-    ?? [button({ customId: `file_upload_btn:${prompt.id}`, label: 'Upload files' })]
+    ?? [button({ customId: `file_upload_btn:${prompt.id}`, label: 'Upload files', style: ButtonStyle.Success })]
   draft.agentUi.push(prompt)
   emit({ type: 'show', key: `agent:${prompt.id}`, replyTo: null, notify: true, messages: [{ content: prompt.prompt ?? '', components: [buttonRow(buttons)] }] })
 }
