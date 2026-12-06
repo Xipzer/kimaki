@@ -43,6 +43,13 @@ test('a thread follows its channel, a channel follows the hub', () => {
   expect(resolveCopy(null, { thread: 't3', channel: 'c9' })).toBe(true)
 })
 
+test('the last settings are kept on disk: a restart while the hub is down keeps the copy off', async () => {
+  await applyCopySettings(discord, { hub: false, channels: {} })
+  expect(JSON.parse(fs.readFileSync(`${dataDiscord}/discord-copy.json`, 'utf8'))).toEqual({ hub: false, channels: {} })
+  const { parseCopySettings } = await import('./discord-copy.ts')
+  expect(parseCopySettings(JSON.parse(fs.readFileSync(`${dataDiscord}/discord-copy.json`, 'utf8')))).toEqual({ hub: false, channels: {} })
+})
+
 test('copy off: the hub session runs with no Discord thread and Discord messages there get one line; on again: copied', async () => {
   await applyCopySettings(discord, { hub: true, channels: { [twin.quietChannelId]: false, [twin.channelId]: false } })
   const started = await send(hub, { channelId: twin.quietChannelId, prompt: 'copy-marker one' })
