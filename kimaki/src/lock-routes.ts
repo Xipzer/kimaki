@@ -32,7 +32,7 @@ import { createSleep, sleepsWarm } from './sleeps.ts'
 import { conversationTyping, isBusy, turnTexted, workersTyping } from './thread-reducer.ts'
 import { worktreeName } from './worktrees.ts'
 import { boardInput, chooseInput } from './workspace-board.ts'
-import { post, relayOn, setRelay } from './post-relay.ts'
+import { claimPost, post, relayOn, setRelay } from './post-relay.ts'
 import { itemInput } from './workspace-items.ts'
 
 type LockRoute<S extends z.ZodType, R> = {
@@ -507,8 +507,15 @@ export const lockRoutes = {
       originSessionId: text('originSessionId').optional(),
       originThreadId: text('originThreadId').optional(),
       mirrored: z.boolean().optional(),
+      postId: z.string().regex(/^[0-9a-f]{12}$/).optional(),
+      targetSessionId: text('targetSessionId').optional(),
     }, { error: 'Expected a post object' }),
     run: async (bot, input) => post(bot, input),
+  }),
+  // Both copies of a post take one choice (post-relay.ts claim).
+  'post.claim': route({
+    input: z.object({ postId: text('postId'), label: text('label'), user: text('user') }),
+    run: async (bot, input) => claimPost(bot, input),
   }),
   'post.relay': route({
     input: z.object({ on: z.boolean().optional() }, { error: 'Expected { on }' }),

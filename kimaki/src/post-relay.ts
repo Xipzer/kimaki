@@ -3,10 +3,13 @@
 //   kimaki post --thread T (from session O) ─▶ this bot posts in T on Discord ─▶ the hub bot posts the same in T on Vocorum
 //   Xipz clicks a button of it, or replies to it, in T (either chat) ─▶ a prompt to O's thread, never a run in T
 //
-// Stateless: the first line of every post names the origin thread and button IDs carry it, so any bot that sees
-// the post (another machine's, either chat, after a restart) routes the answer. The sending side is behind
+// The first line of every post names the origin thread and button IDs carry it, so any bot that sees the post
+// (another machine's, either chat, after a restart) routes the answer. One choice per post: both copies are
+// posted by the same machine's two bots (Discord and hub), and a click on either is claimed at the Discord-side
+// bot (<dataDir>/posts.json), which closes both copies; a later click answers "already chosen". The sending side is behind
 // `kimaki post-relay on|off` (<dataDir>/post-relay.json); answers to posts that exist are always routed.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -87,25 +90,104 @@ export type PostInput = {
   originSessionId?: string
   originThreadId?: string
   mirrored?: boolean
+  // Same on both copies of one post.
+  postId?: string
+  // From the other chat: the session of the thread posted in, whose thread here may have another ID.
+  targetSessionId?: string
+}
+
+type PostRecord = { threadId: string; messageIds: string[]; at: number; chosen?: { label: string; user: string } }
+const KEEP_MS = 30 * 86_400_000
+const postsFile = (dataDir: string) => path.join(dataDir, 'posts.json')
+
+function readPosts(dataDir: string): Record<string, PostRecord> {
+  try {
+    return JSON.parse(fs.readFileSync(postsFile(dataDir), 'utf8')) as Record<string, PostRecord>
+  } catch {
+    return {}
+  }
+}
+
+function writePosts(dataDir: string, posts: Record<string, PostRecord>) {
+  const now = Date.now()
+  const kept = Object.fromEntries(Object.entries(posts).filter(([, record]) => now - record.at < KEEP_MS))
+  fs.writeFileSync(postsFile(dataDir), `${JSON.stringify(kept)}\n`, { mode: 0o600 })
+}
+
+// Marks the post chosen here (synchronous: two clicks in this process cannot both win) and closes this bot's copy.
+export async function claimPost(bot: Bot, { postId, label, user }: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string }> {
+  const posts = readPosts(bot.dataDir)
+  const record = posts[postId]
+  if (record?.chosen) return { chosen: false, label: record.chosen.label }
+  posts[postId] = { threadId: record?.threadId ?? '', messageIds: record?.messageIds ?? [], at: record?.at ?? Date.now(), chosen: { label, user } }
+  writePosts(bot.dataDir, posts)
+  const last = record?.messageIds.at(-1)
+  if (record?.threadId && last) {
+    const thread = await fetchConversation(bot, record.threadId)
+    const message = thread instanceof Error ? null : await thread.messages.fetch(last).catch(() => null)
+    if (message && message.components.length > 0) {
+      await message.edit({ content: `${message.content}\n-# ${user} chose **${label}**`, components: [] }).catch((error: Error) => logger.warn(`close post ${postId}`, error))
+    }
+  }
+  return { chosen: true, label }
+}
+
+async function claimAtPeer(bot: Bot, input: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string } | null> {
+  for (const dir of bot.peerDataDirs) {
+    const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
+    if (!token || !port) continue
+    const response = await fetch(`http://127.0.0.1:${port.trim()}/kimaki/post.claim`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(15_000),
+    }).catch((error: Error) => error)
+    if (response instanceof Error || !response.ok) continue
+    const body = await response.json().catch(() => null) as { data?: { chosen?: unknown; label?: unknown } } | null
+    if (typeof body?.data?.chosen === 'boolean' && typeof body.data.label === 'string') return { chosen: body.data.chosen, label: body.data.label }
+  }
+  return null
+}
+
+// One winner per post across both copies: the Discord-side bot decides, the hub side asks it (or decides alone
+// when it cannot be reached).
+async function claim(bot: Bot, input: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string }> {
+  if (!bot.hubUrl || bot.peerDataDirs.length === 0) {
+    const local = await claimPost(bot, input)
+    if (local.chosen) fanOutToPeers(bot, 'post.claim', input)
+    return local
+  }
+  const decided = await claimAtPeer(bot, input)
+  if (decided && !decided.chosen) {
+    await claimPost(bot, { ...input, label: decided.label })
+    return decided
+  }
+  return claimPost(bot, input)
 }
 
 export async function post(bot: Bot, input: PostInput): Promise<Error | { threadId: string; originThreadId: string; messageIds: string[] }> {
   if (!input.mirrored && !relayOn(bot.dataDir)) return new ConfigError({ reason: 'Post relay is off on this bot. Turn it on with `kimaki post-relay on`, or use kimaki send' })
-  const origin = input.originThreadId ?? (input.originSessionId ? threadOfSession(bot, input.originSessionId) : null)
+  // Each chat has its own thread for a session: sessions map the threads of the other chat to this one's.
+  const origin = (input.originSessionId ? threadOfSession(bot, input.originSessionId) : null) ?? input.originThreadId ?? null
+  const threadId = (input.targetSessionId ? threadOfSession(bot, input.targetSessionId) : null) ?? input.threadId
   if (!origin) return new ConfigError({ reason: 'No origin thread: run it from an agent shell, or pass --from-session <session or thread>' })
-  if (origin === input.threadId) return new ConfigError({ reason: 'A post goes to another thread than its origin' })
+  if (origin === threadId) return new ConfigError({ reason: 'A post goes to another thread than its origin' })
   if (!input.text.trim() && input.files.length === 0) return new ConfigError({ reason: 'Nothing to post: pass --text or --file' })
   const files = input.files.map((file) => ({ attachment: file.uri.startsWith('file:') ? fileURLToPath(file.uri) : file.uri, name: file.name }))
   const missing = files.find((file) => !fs.existsSync(file.attachment))
   if (missing) return new ConfigError({ reason: `No such file: ${missing.attachment}` })
-  // The other chat shows the same post (same origin, same buttons).
-  if (!input.mirrored) fanOutToPeers(bot, 'post', { ...input, originThreadId: origin, mirrored: true })
-  const thread = await fetchConversation(bot, input.threadId)
+  const postId = input.postId ?? crypto.randomBytes(6).toString('hex')
+  // The other chat shows the same post (same origin, same buttons, same post ID).
+  if (!input.mirrored) {
+    const { roots } = bot.store.getState()
+    fanOutToPeers(bot, 'post', { ...input, threadId, originThreadId: origin, originSessionId: roots[origin] ?? input.originSessionId, targetSessionId: roots[threadId], postId, mirrored: true })
+  }
+  const thread = await fetchConversation(bot, threadId)
   if (thread instanceof Error) return thread
   const chunks = postChunks(input.text)
   const row = input.buttons.length > 0
     ? new ActionRowBuilder<ButtonBuilder>().addComponents(input.buttons.map((button, index) =>
-      new ButtonBuilder().setCustomId(`${POST_BUTTON_PREFIX}${origin}:${index}`).setLabel(button.label).setStyle(STYLES[button.color])))
+      new ButtonBuilder().setCustomId(`${POST_BUTTON_PREFIX}${origin}:${postId}:${index}`).setLabel(button.label).setStyle(STYLES[button.color])))
     : null
   const messageIds: string[] = []
   for (const [index, chunk] of chunks.entries()) {
@@ -116,19 +198,29 @@ export async function post(bot: Bot, input: PostInput): Promise<Error | { thread
       flags: MessageFlags.SuppressEmbeds,
       ...(last && files.length > 0 && { files }),
       ...(last && row && { components: [row] }),
-    }).catch((cause) => new DiscordError({ operation: `post in ${input.threadId}`, cause }))
+    }).catch((cause) => new DiscordError({ operation: `post in ${threadId}`, cause }))
     if (sent instanceof Error) return sent
     messageIds.push(sent.id)
   }
-  logger.log(`post from thread ${origin} in thread ${input.threadId}: ${messageIds.length} message(s), ${input.buttons.length} button(s), no run`)
-  return { threadId: input.threadId, originThreadId: origin, messageIds }
+  if (input.buttons.length > 0) {
+    const posts = readPosts(bot.dataDir)
+    posts[postId] = { ...posts[postId], threadId, messageIds, at: Date.now() }
+    writePosts(bot.dataDir, posts)
+  }
+  logger.log(`post from thread ${origin} in thread ${threadId}: ${messageIds.length} message(s), ${input.buttons.length} button(s), no run`)
+  return { threadId, originThreadId: origin, messageIds }
 }
 
 // A click on a post's button: the origin thread gets it as a click; the post shows who chose what.
 async function clickPostButton(bot: Bot, interaction: ButtonInteraction) {
-  const [origin = '', index = '0'] = interaction.customId.slice(POST_BUTTON_PREFIX.length).split(':')
+  const [origin = '', postId = '', index = '0'] = interaction.customId.slice(POST_BUTTON_PREFIX.length).split(':')
   const label = ('label' in interaction.component && interaction.component.label) || `option ${Number(index) + 1}`
   await interaction.deferUpdate().catch(() => undefined)
+  const claimed = await claim(bot, { postId, label, user: interaction.user.username })
+  if (!claimed.chosen) {
+    await interaction.message.edit({ components: [] }).catch(() => undefined)
+    return interaction.followUp({ content: `Already chosen: ${claimed.label}`, flags: MessageFlags.Ephemeral }).catch(() => undefined)
+  }
   const where = interaction.channel && 'name' in interaction.channel ? interaction.channel.name : interaction.channelId
   const result = await send(bot, {
     threadId: origin,
@@ -139,7 +231,8 @@ async function clickPostButton(bot: Bot, interaction: ButtonInteraction) {
     logger.warn(`click on a post in ${interaction.channelId} for ${origin}`, result)
     return interaction.followUp({ content: `Could not reach the thread of this post: ${result.message}`, flags: MessageFlags.Ephemeral }).catch(() => undefined)
   }
-  await interaction.message.edit({ content: `${interaction.message.content}\n-# ${interaction.user.username} chose **${label}**`, components: [] }).catch(() => undefined)
+  const fresh = await interaction.message.fetch().catch(() => interaction.message)
+  if (fresh.components.length > 0) await fresh.edit({ content: `${fresh.content}\n-# ${interaction.user.username} chose **${label}**`, components: [] }).catch(() => undefined)
 }
 
 export const postRoutes: InteractionRoutes = { buttons: { [POST_BUTTON_PREFIX]: clickPostButton } }
