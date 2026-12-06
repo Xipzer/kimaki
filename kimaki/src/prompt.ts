@@ -12,6 +12,7 @@
 // execution with "input" scope, which runs queued items after it. The other
 // order (prompt, then interrupt with resume) parks queued items for good.
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,6 +47,7 @@ import { discordMessageId, formatEcho, queuedItems } from './queue.ts'
 import { noAnswerError, parseRemoteResult, remoteEnvelope, promptFilePath, REMOTE_TIMEOUT_MS, type RemoteResult } from './remote-send.ts'
 import { parseTextMessage, type Route } from './routes.ts'
 import { syncPostInstructions } from './post-relay.ts'
+import { syncSecretInstructions } from './secrets.ts'
 import { allMessages } from './session-events.ts'
 import { linkRemote, recordPromptLinks, sourceLine } from './session-links.ts'
 import { addFollowers, ensureSessionMarker, forkBtw, startSession, switchAgent, conversationProject, liveProject } from './sessions.ts'
@@ -552,6 +554,8 @@ export async function dispatch(
   await cancelSleep(bot, sessionId)
   // Fork (post-relay.ts): `kimaki post` is explained to the agent while the relay is on.
   await syncPostInstructions(bot, sessionId)
+  // Fork (secrets.ts): the vault names this thread may use; a slow hub does not hold the prompt (2 s at most).
+  await Promise.race([syncSecretInstructions(bot, { sessionId, threadId: conversation.id }), sleep(2_000)])
   const project = await conversationProject(bot, conversation)
   if (project instanceof Error) return project
   const marked = await ensureSessionMarker(bot, {
