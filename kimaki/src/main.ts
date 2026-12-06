@@ -2,10 +2,12 @@
 // Discord login in parallel. Returns a handle so tests can drive the bot
 // in-process and stop it cleanly.
 
+import net from 'node:net'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js'
 import * as errore from 'errore'
+import { Agent } from 'undici'
 
 import { createAgentUi } from './agent-ui.ts'
 import type { Analytics } from './analytics.ts'
@@ -128,6 +130,9 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   // failure disposes it on return; a started bot moves it into stop().
   // Fork (dns-cache.ts): a stalled resolver must not cut the bot off from Discord.
   installDnsCache({ log: (line) => logger.warn(line) })
+  // Fork: on a lossy link a handshake can take over a second (a lost SYN is resent after 1 s). Node gave each
+  // of Discord's five addresses 250 ms, dropped every slow handshake and timed out with all of them tried.
+  net.setDefaultAutoSelectFamilyAttemptTimeout(2_500)
   await using cleanup = new errore.AsyncDisposableStack()
   const lock = options.lock
   cleanup.defer(() => lock.close())
@@ -146,6 +151,9 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
       rejectOnRateLimit: (data) => data.method.toUpperCase() === 'POST' && data.route.endsWith('/commands'),
       // Fork (refused-retry.ts): writes made while the hub restarts arrive late instead of never.
       makeRequest: retryRefused(),
+      // Fork: keep connections to Discord open between requests (undici closes them after 4 s idle), so typing,
+      // sends and edits reuse one instead of a new handshake (and a new Windows NAT port on WSL) each time.
+      agent: new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 300_000, connect: { timeout: 20_000 } }),
       ...(options.discordRestUrl && { api: options.discordRestUrl, version: '10' }),
     },
   })
