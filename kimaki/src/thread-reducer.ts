@@ -463,14 +463,17 @@ function applyOpencode({ draft, event, prefs, emit }: Context & { event: V2Event
     if (parentID === draft.sessionId) draft.commandPending = null
     return
   }
-  // A new user message dismisses the agent's pending buttons and upload requests.
+  // Only the person dismisses the agent's pending buttons and upload requests: a click, or a message they
+  // typed (no sender). A relay from another agent, a routine, a terminal or a wake leaves them up (fork).
   if (event.type === 'session.inbox.enqueued' && event.data.item.type === 'user') {
     const pending = draft.agentUi.filter((prompt) => prompt.sessionId === event.data.sessionID)
+    const sender = event.data.item.payload.metadata?.['sender']
+    const kind = sender && typeof sender === 'object' && !Array.isArray(sender) && typeof sender['kind'] === 'string' ? sender['kind'] : null
     // A click on the same buttons in the other chat of a mirrored session (agent-ui.ts click prompt) shows as that click here too.
     const clicked = event.data.item.payload.text.match(/^User clicked: (.+)$/)?.[1]
     const match = clicked ? pending.find((prompt) => prompt.buttons?.some((item) => item.label === clicked)) : undefined
     if (match) dismissAgentPrompts({ draft, emit, ids: [match.id], result: `clicked "${clicked}"` })
-    dismissAgentPrompts({ draft, emit, ids: pending.filter((prompt) => prompt !== match).map((prompt) => prompt.id) })
+    if (!kind) dismissAgentPrompts({ draft, emit, ids: pending.filter((prompt) => prompt !== match).map((prompt) => prompt.id) })
   }
   const sessionId = eventSessionId(event)
   if (!sessionId) return
