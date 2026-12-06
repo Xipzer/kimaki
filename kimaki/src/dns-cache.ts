@@ -10,9 +10,9 @@
 //                      slow or failing      ─▶ the last answer of the past day, if there is one
 //                                              (the lookup carries on and refreshes it)
 //
-// A name never seen before (or past a day) asks a backup resolver when the machine's has not
-// answered in 1.5 s: public resolvers by default, KIMAKI_BACKUP_DNS=<ip,ip> to choose, =off for none.
-// Only public names go there: tailnet, local and single-label names stay with the machine's resolver.
+// No backup resolver unless KIMAKI_BACKUP_DNS=<ip,ip> names one: then a name never seen before (or past
+// a day) asks it when the machine's has not answered in 1.5 s. Only public names go there: tailnet,
+// local and single-label names stay with the machine's resolver.
 
 import dns from 'node:dns'
 import net from 'node:net'
@@ -68,12 +68,9 @@ export function createCachedLookup({
 }
 
 const BACKUP_AFTER_MS = 1_500
-const DEFAULT_BACKUP = ['1.1.1.1', '8.8.8.8']
 
 export function backupServers(setting: string | undefined): string[] {
-  if (setting?.trim().toLowerCase() === 'off') return []
-  const listed = (setting ?? '').split(',').map((part) => part.trim()).filter((part) => net.isIP(part))
-  return listed.length > 0 ? listed : DEFAULT_BACKUP
+  return (setting ?? '').split(',').map((part) => part.trim()).filter((part) => net.isIP(part))
 }
 
 const isPublicName = (hostname: string) => hostname.includes('.') && !/\.(ts\.net|local|localhost|lan|internal|home\.arpa|arpa)\.?$/i.test(hostname)

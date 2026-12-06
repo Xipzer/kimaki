@@ -127,7 +127,7 @@ test('a slow or failing machine resolver: a public name is answered by the backu
   // Both fail: the machine's error.
   const none = withBackup(async () => { throw new Error('EAI_AGAIN') }, async () => [], { afterMs: 1 })
   await expect(none('gone.example.com', { all: true })).rejects.toThrow()
-  expect(backupServers(undefined)).toEqual(['1.1.1.1', '8.8.8.8'])
+  expect(backupServers(undefined)).toEqual([])
   expect(backupServers('9.9.9.9, nonsense')).toEqual(['9.9.9.9'])
   expect(backupServers('off')).toEqual([])
 })
