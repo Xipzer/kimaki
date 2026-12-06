@@ -31,6 +31,7 @@ export function registerSendCommand(cli: Goke) {
     .option('--parent-session <id>', 'Record the parent session in session metadata')
     .option('--permission <rule>', wrapJsonSchema<string[]>({ type: 'array', items: { type: 'string' }, description: 'Repeatable: tool[:pattern]:allow|deny|ask' }))
     .option('--notify-only', 'Post a notification thread without a model turn')
+    .option('--fyi', 'To a thread: post it without a run there (needs the post relay on; otherwise a normal send)')
     .option('--interrupt', 'From an agent to a busy thread: stop its run now instead of waiting for it (the default for agents)')
     .option('--wait [seconds]', 'Wait until idle or input is needed (at most this many seconds, default 1 day), then print the session')
     .option('--send-at <when>', 'Schedule: UTC ISO date ending in Z, or cron expression (UTC)')
@@ -57,6 +58,14 @@ export function registerSendCommand(cli: Goke) {
         permissions: options.permission, notifyOnly: options.notifyOnly, ...(options.interrupt && { interrupt: true }),
         sourceSessionId: options.fromSession, sourceThreadId: options.fromThread, sourceMachine: options.fromMachine,
         files: (options.file ?? []).map((file) => ({ uri: pathToFileURL(path.resolve(file)).href, name: path.basename(file) })),
+      }
+      // Fork (idea 25): an FYI is a post, no run in the receiving thread; with the relay off it is a normal send.
+      const fyiThread = 'threadId' in target && typeof target.threadId === 'string' ? target.threadId : undefined
+      if (options.fyi && fyiThread && !options.sendAt && wait === undefined) {
+        const origin = process.env['OPENCODE_SESSION_ID'] ? { originSessionId: process.env['OPENCODE_SESSION_ID'] } : {}
+        const posted = await callBot({ dataDir: dataDirOrDefault(options.dataDir), route: 'post', input: { threadId: fyiThread, text: options.prompt.replace(/(?:^|[.,;:!?\s])\s*(?:queue|q)\s*$/i, '').trim(), buttons: [], files: input.files, ...origin } })
+        if (!(posted instanceof Error)) return void process.stdout.write(`${JSON.stringify({ posted: true, ...posted.data })}\n`)
+        if (!/Post relay is off/.test(posted.message)) fail(posted)
       }
       const result = await callBot({
         dataDir: dataDirOrDefault(options.dataDir),
