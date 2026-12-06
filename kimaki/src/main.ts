@@ -40,6 +40,7 @@ import { createHubQueues } from './hub-queues.ts'
 import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
 import { installDnsCache } from './dns-cache.ts'
+import { maskBody, maskOutgoingFetch } from './secret-mask.ts'
 import { startAccountUsage } from './account-usage.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
@@ -132,6 +133,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   // failure disposes it on return; a started bot moves it into stop().
   // Fork (dns-cache.ts): a stalled resolver must not cut the bot off from Discord.
   installDnsCache({ log: (line) => logger.warn(line) })
+  maskOutgoingFetch()
   // Fork: on a lossy link a handshake can take over a second (a lost SYN is resent after 1 s). Node gave each
   // of Discord's five addresses 250 ms, dropped every slow handshake and timed out with all of them tried.
   net.setDefaultAutoSelectFamilyAttemptTimeout(2_500)
@@ -152,7 +154,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
       // (slash-commands.ts retries later): a full daily create budget would block them for hours.
       rejectOnRateLimit: (data) => data.method.toUpperCase() === 'POST' && data.route.endsWith('/commands'),
       // Fork (refused-retry.ts): writes made while the hub restarts arrive late instead of never.
-      makeRequest: retryRefused(),
+      // Fork (secret-mask.ts): vault values never reach Discord or the hub.
+      makeRequest: ((make) => (url: string, init: Parameters<typeof make>[1]) => make(url, { ...init, body: maskBody(init.body) }))(retryRefused()),
       // Fork: keep connections to Discord open between requests (undici closes them after 4 s idle), so typing,
       // sends and edits reuse one instead of a new handshake (and a new Windows NAT port on WSL) each time.
       agent: new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 300_000, connect: { timeout: 20_000 } }),
