@@ -37,6 +37,7 @@ import { createLogger } from './logger.ts'
 import { heldRoutineReceipts } from './held-routine.ts'
 import * as schema from './schema.ts'
 import { channelForDirectory } from './sessions.ts'
+import { copyAllowedForHub, rememberHubThread } from './discord-copy.ts'
 import { isBusy, type ThreadEvent } from './thread-reducer.ts'
 
 const logger = createLogger('MIRROR')
@@ -59,6 +60,11 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
   const peerChannel = typeof marker?.fields['channelId'] === 'string' ? marker.fields['channelId'] : null
   // Coordinator channels are one long session per channel: not mirrored.
   if (!peerThread || peerThread === peerChannel) return null
+  // Fork (discord-copy.ts): the hub's owner turned the Discord copy off here.
+  if (!bot.hubUrl && !copyAllowedForHub(bot, { thread: peerThread, channel: peerChannel })) {
+    logger.log(`session ${sessionId} stays on the hub: the Discord copy is off for thread ${peerThread}`)
+    return null
+  }
   const isNew = held[0]?.type === 'session.created'
   const directory = info.location.directory
   const title = (info.title ?? 'Untitled').replace(/\s+/g, ' ').slice(0, 100)
@@ -86,6 +92,7 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
     return null
   }
   const threadId = bound.thread.id
+  if (!bot.hubUrl && bound.created) rememberHubThread(bot, threadId, { thread: peerThread, channel: peerChannel })
   const saved = await bot.db
     .insert(schema.thread_sessions)
     .values({ thread_id: threadId, session_id: sessionId, source: 'kimaki' })
@@ -350,7 +357,7 @@ export function watchPeerRoutines(bot: Bot): () => void {
 
 // `kimaki buttons` and `upload-to-discord` run on the Kimaki that owns the session; the peer
 // shows the same on its chat. Fire and forget: the other chat must never slow or fail the call.
-export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'post.claim', input: Record<string, unknown>): void {
+export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'post.claim' | 'copy.settings', input: Record<string, unknown>): void {
   for (const dir of bot.peerDataDirs) {
     void (async () => {
       const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
