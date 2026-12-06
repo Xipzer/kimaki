@@ -85,6 +85,25 @@ test('agent shim shows buttons after text and a click resumes the real session',
   expect(messages.findIndex((message) => message.content.includes('Choose the next action.'))).toBeLessThan(messages.findIndex((message) => message.id === shown.message.id))
   expect(messages.some((message) => message.content.includes('Proceed accepted.'))).toBe(true)
 })
+test('a relay from another agent leaves the buttons up; a message of the person takes them down and the agent is told', async () => {
+  const threadId = await start('button-marker relay case')
+  const shown = await ui(threadId, 'action_button:')
+  await waitForFooter({ discord: twin.discord, threadId })
+  const relayed = await send(bot, { threadId, prompt: 'relay-note from another agent', senderSessionId: 'ses_someone_else' })
+  if (relayed instanceof Error) throw relayed
+  await waitForFooter({ discord: twin.discord, threadId, count: 2 })
+  const still = (await twin.discord.thread(threadId).getMessages()).find((message) => message.id === shown.message.id)
+  expect(still?.components?.length).toBe(1)
+  expect(server.model.requests.find((request) => request.latestUserText.includes('relay-note'))?.raw).not.toContain('buttons-removed')
+
+  await twin.discord.thread(threadId).user(TEST_USER_ID).sendMessage({ content: 'person-note instead' })
+  await waitForFooter({ discord: twin.discord, threadId, count: 3 })
+  const gone = (await twin.discord.thread(threadId).getMessages()).find((message) => message.id === shown.message.id)
+  expect(gone?.components ?? []).toEqual([])
+  expect(gone?.content).toBe('-# dismissed')
+  const told = server.model.requests.find((request) => request.latestUserText.includes('person-note'))?.raw ?? ''
+  expect(told).toContain('<buttons-removed>Your pending button \\"Proceed\\", button \\"Build\\" were removed from the thread')
+})
 test('native file upload modal returns local paths to the agent shell', async () => {
   const threadId = await start('upload-marker')
   const shown = await ui(threadId, 'file_upload_btn:')

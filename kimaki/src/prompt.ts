@@ -138,7 +138,12 @@ export async function prompt(
   // The text stays as the user wrote it. The plugin renders the <discord-user>
   // context from this metadata into the model request only (turnContext()).
   // Fork (mirror.ts): `home` tells a peer Kimaki serving this session on another chat where the prompt was typed.
-  const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(interrupted && { interrupted }), ...(bot.home && { home: bot.home }) }
+  // Fork: a person's message takes the agent's pending buttons down (thread-reducer.ts); the agent is told which.
+  const dismissedButtons = sender ? [] : (bot.store.getState().threads[threadId]?.agentUi ?? [])
+    .filter((pending) => pending.sessionId === sessionId && !/^User clicked: /.test(text))
+    .flatMap((pending) => pending.buttons ? pending.buttons.map((item) => `button "${item.label}"`.slice(0, 80)) : ['file upload request'])
+    .slice(0, 10)
+  const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(interrupted && { interrupted }), ...(dismissedButtons.length > 0 && { dismissedButtons }), ...(bot.home && { home: bot.home }) }
   const result = await oc(bot, 'session.prompt', (client) =>
     client.session.prompt({
       sessionID: sessionId,
