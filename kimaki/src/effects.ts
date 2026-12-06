@@ -212,8 +212,12 @@ export type MirrorPrompt = (threadId: string, prompt: MirroredPrompt) => Promise
 
 // `textLimit`: the longest message the transport takes. Discord: 2000. A Vocorum hub takes any length
 // (Fork), so a hub bot posts each reply whole.
-export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt, textLimit = DISCORD_TEXT_LIMIT }: { discord: Client; markViewed: MarkViewed; footerDefaults: FooterDefaults; footerModelLimit: FooterModelLimit; mirrorPrompt?: MirrorPrompt; textLimit?: number }) {
+export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt, textLimit = DISCORD_TEXT_LIMIT, allowed = () => true }: {
+  // Fork (discord-copy.ts): false for a thread where the Discord copy is off; its effects are dropped.
+  allowed?: (threadId: string) => boolean
+ discord: Client; markViewed: MarkViewed; footerDefaults: FooterDefaults; footerModelLimit: FooterModelLimit; mirrorPrompt?: MirrorPrompt; textLimit?: number }) {
   const workers = new Map<string, ThreadWorker>()
+  const silenced = new Set<string>()
   // Fork (mirror.ts): echo messages posted here for prompts typed on the other chat, by its message id.
   const echoes = new Map<string, { threadId: string; ids: string[]; label: string }>()
   // After stop(): no more sends or typing, even from effects already queued.
@@ -519,6 +523,12 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
   function run(threadId: string, effects: Effect[]): void {
     if (effects.length === 0) return
     if (lifecycle.closed) return drop(effects)
+    if (!allowed(threadId)) {
+      if (!silenced.has(threadId)) logger.log(`thread ${threadId}: the Discord copy is off, nothing is posted there`)
+      silenced.add(threadId)
+      return drop(effects)
+    }
+    silenced.delete(threadId)
     worker(threadId).queue.push(...effects)
     void drain(threadId)
   }
