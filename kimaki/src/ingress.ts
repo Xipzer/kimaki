@@ -54,6 +54,7 @@ import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceMediaType, type 
 import { attachmentName, type VoiceNote } from './voice-note.ts'
 import { createDeliveries, withDelivery } from './delivery.ts'
 import { isPost, routePostReply } from './post-relay.ts'
+import { copyAllowed } from './discord-copy.ts'
 
 const logger = createLogger('INGRESS')
 // Fork (delivery.ts): the send choice a Vocorum hub puts beside a message.
@@ -351,6 +352,11 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   }
   if (!(await authorCanUseKimaki(bot, message))) {
     logger.log(`ignoring ${message.author.username}: no Kimaki permission`)
+    return
+  }
+  // Fork (discord-copy.ts): with the Discord copy off here, the conversation is on the hub only.
+  if (!copyAllowed(bot, thread?.id ?? channelId)) {
+    await message.reply({ content: asSubtext('This conversation continues in Vocorum only: its Discord copy is turned off.'), allowedMentions: { repliedUser: false }, flags: SILENT_MESSAGE_FLAGS }).catch(() => undefined)
     return
   }
   const replied = await retranscribeTarget(message)

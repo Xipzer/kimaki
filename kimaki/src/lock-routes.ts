@@ -34,6 +34,7 @@ import { worktreeName } from './worktrees.ts'
 import { boardInput, chooseInput } from './workspace-board.ts'
 import { claimPost, post, relayOn, setRelay } from './post-relay.ts'
 import { secretNames, SECRET_NAME, useSecrets } from './secrets.ts'
+import { applyCopySettings, parseCopySettings, readCopySettings } from './discord-copy.ts'
 import { rememberSecret } from './secret-mask.ts'
 import { itemInput } from './workspace-items.ts'
 
@@ -541,6 +542,18 @@ export const lockRoutes = {
       for (const [name, value] of Object.entries(values)) rememberSecret(name, value)
       return { remembered: Object.keys(values).length }
     },
+  }),
+  // Fork (discord-copy.ts): the hub's Discord copy settings, pushed by the hub-side bot or read from it.
+  'copy.settings': route({
+    input: z.object({ settings: z.unknown() }),
+    run: async (bot, { settings }) => {
+      const parsed = parseCopySettings(settings)
+      return parsed ? applyCopySettings(bot, parsed) : new ConfigError({ reason: 'Expected { hub, channels }' })
+    },
+  }),
+  'copy.read': route({
+    input: z.object({}).passthrough(),
+    run: async (bot) => readCopySettings(bot),
   }),
   // Both copies of a post take one choice (post-relay.ts claim).
   'post.claim': route({

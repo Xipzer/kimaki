@@ -499,6 +499,11 @@ export function createEventLoop({
       for (const snapshot of result) deliver(snapshot.threadId, snapshot.event)
     },
 
+    // Fork (discord-copy.ts): the Discord copy was turned on somewhere; skipped peer sessions may be adopted now.
+    reconsiderIgnored(): void {
+      ignoredSessions.clear()
+    },
+
     // Internal events (agent UI) go through the same fold as OpenCode events.
     dispatch(threadId: string, event: KimakiEvent): void {
       deliver(threadId, event)

@@ -41,6 +41,7 @@ import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
 import { installDnsCache } from './dns-cache.ts'
 import { maskBody, maskOutgoingFetch } from './secret-mask.ts'
+import { copyAllowed, pullCopySettings, startCopySettings } from './discord-copy.ts'
 import { startAccountUsage } from './account-usage.ts'
 
 // A far safety bound for one message on a Vocorum hub (it has no limit of its own).
@@ -193,8 +194,11 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(() => recorder.close())
   // Fork (mirror.ts): on a Vocorum hub with a peer, prompts typed on Discord show as the person's own messages.
   const hubUrl = (options.peerDataDirs?.length ?? 0) > 0 ? privateGateway : null
+  // Fork (discord-copy.ts): set once the bot exists.
+  const copyGate = { allowed: (_threadId: string) => true }
   const effects = createEffectsRunner({
     discord,
+    allowed: (threadId) => copyGate.allowed(threadId),
     // Fork: a Vocorum hub takes messages of any length, so replies are not split for Discord there.
     ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
@@ -301,6 +305,9 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const stopLogins = startLoginKeepalive(bot)
   // Fork (mirror.ts): a rename on Discord reaches the hub.
   const stopRenames = watchRenames(bot)
+  copyGate.allowed = (threadId) => copyAllowed(bot, threadId)
+  cleanup.defer(startCopySettings(bot))
+  void pullCopySettings(bot)
   cleanup.defer(async () => stopRenames())
   // Fork (account-usage.ts): what each login and key has left, for the hub's Usage page.
   const stopUsage = startAccountUsage(bot)
