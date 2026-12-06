@@ -34,6 +34,7 @@ import {
   type ButtonInteraction,
   type Guild,
   type Message,
+  ButtonStyle,
 } from 'discord.js'
 import * as errore from 'errore'
 
@@ -75,6 +76,13 @@ export async function canUseKimaki(
   }
   if (!(member instanceof GuildMember)) return false
   return memberCanUseKimaki(bot, member)
+}
+
+// Fork: an interaction carries the member too. Checking it from that, not a REST fetch, lets the handler
+// acknowledge within Discord's 3 s even while Discord's API is slow (a click "didn't respond in time").
+export function interactionCanUseKimaki(bot: Pick<Bot, 'allowAllUsers'>, { guild, member, userId }: { guild: Guild; member: unknown; userId: string }): Promise<boolean> {
+  if (member instanceof GuildMember) return Promise.resolve(memberCanUseKimaki(bot, member))
+  return canUseKimaki(bot, { guild, userId })
 }
 
 // MESSAGE_CREATE carries the author's current roles: no REST fetch on the hot path.
@@ -218,7 +226,7 @@ function voiceStatus(message: Message, initial: Message | null) {
   }
   // Only the error has the Retry button and notifies.
   const put = ({ content, failed }: { content: string; failed: boolean }) => {
-    const components = failed ? [buttonRow([button({ customId: `${VOICE_RETRY_PREFIX}${message.id}`, label: 'Retry' })])] : []
+    const components = failed ? [buttonRow([button({ customId: `${VOICE_RETRY_PREFIX}${message.id}`, label: 'Retry', style: ButtonStyle.Success })])] : []
     const flags = failed ? NOTIFY_MESSAGE_FLAGS : SILENT_MESSAGE_FLAGS
     return step((status) => (status ? status.edit({ content, components }) : message.reply({ content, components, flags, allowedMentions: { parse: [] } })))
   }
