@@ -20,6 +20,7 @@
 // A voice message sent while the bot was offline gets no reply: replying
 // `retranscribe` to it (or any voice message) handles it again the same way.
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -125,7 +126,7 @@ async function saveAttachments({
   for (const [index, attachment] of attachments.entries()) {
     const source = { id: attachment.id, ...(attachment.contentType && { contentType: attachment.contentType }) }
     // One unreachable file must not drop the user's whole message: send it without that file.
-    const bytes = await download(attachment.url).then((first) => (first instanceof Error ? download(attachment.url) : first))
+    const bytes = await downloadWithRetry(attachment.url)
     if (bytes instanceof Error) {
       logger.warn(`attachment ${attachment.name} of message ${messageId} not downloaded`, bytes)
       saved.push({ uri: '', name: attachment.name, source, missing: true })
@@ -152,6 +153,21 @@ async function remotePromptText(url: string) {
   if (response instanceof Error) return response
   if (!response.ok) return new AttachmentError({ file: REMOTE_PROMPT_FILE, cause: new Error(`HTTP ${response.status}`) })
   return response.text().catch((cause) => new AttachmentError({ file: REMOTE_PROMPT_FILE, cause }))
+}
+
+// Fork: a slow or flaky link to Discord's CDN (connect timeouts, resets) gets four tries over about 20 s
+// before the message goes on without the file. A 4xx answer is final.
+// KIMAKI_DOWNLOAD_RETRY_SCALE: tests shorten the waits.
+const RETRY_SCALE = Number(process.env['KIMAKI_DOWNLOAD_RETRY_SCALE'] ?? 1)
+export async function downloadWithRetry(url: string, { delays = [2_000, 5_000, 12_000].map((ms) => ms * RETRY_SCALE), get = download }: { delays?: readonly number[]; get?: (url: string) => Promise<AttachmentError | Buffer> } = {}): Promise<AttachmentError | Buffer> {
+  let result = await get(url)
+  for (const delay of delays) {
+    if (!(result instanceof Error) || /\(HTTP 4\d\d\)/.test(result.message)) return result
+    logger.log(`attachment download failed (${result.message}), trying again in ${delay / 1000}s`)
+    await sleep(delay)
+    result = await get(url)
+  }
+  return result
 }
 
 async function download(url: string): Promise<AttachmentError | Buffer> {
@@ -181,7 +197,7 @@ async function voiceRoute(
   bot: Bot,
   { message, attachment, directory, inSession, onRetry }: { message: Message; attachment: Attachment; directory: string; inSession: boolean; onRetry: (text: string) => void },
 ): Promise<Error | { route: Route; voiceNote: VoiceNote }> {
-  const audio = await download(attachment.url)
+  const audio = await downloadWithRetry(attachment.url)
   if (audio instanceof Error) return audio
   const agents = await primaryAgents(bot, directory)
   if (agents instanceof Error) return agents
