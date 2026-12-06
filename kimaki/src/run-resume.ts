@@ -82,15 +82,15 @@ export function failureMessage({ failure, models, first = [] }: { failure: Failu
       ? 'The account is out of credit or at its limit. Resume once it is topped up or has reset, or carry on with another model.'
       : 'This model is not available. Pick another model to carry on.'
     const select = others.length ? [selectRow({ customId: id(cause), placeholder: cause === 'account' ? 'Switch model' : 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : []
-    const resume = cause === 'account' ? [buttonRow([button({ customId: id('account'), label: 'Resume', style: ButtonStyle.Primary })])] : []
+    const resume = cause === 'account' ? [buttonRow([button({ customId: id('account'), label: 'Resume', style: ButtonStyle.Success })])] : []
     if (resume.length + select.length === 0) return textOnly(`${failure.text}\n${asSubtext(why)}`)
     return { content: `${failure.text}\n${asSubtext(why)}`, components: [...resume, ...select] }
   }
   if (cause === 'login') {
-    return { content: `${failure.text}\n${asSubtext('The login expired. Log in again, then resume.')}`, components: [buttonRow([button({ customId: id('login'), label: 'How to log in' }), button({ customId: id('network'), label: 'Resume', style: ButtonStyle.Primary })])] }
+    return { content: `${failure.text}\n${asSubtext('The login expired. Log in again, then resume.')}`, components: [buttonRow([button({ customId: id('login'), label: 'How to log in' }), button({ customId: id('network'), label: 'Resume', style: ButtonStyle.Success })])] }
   }
   if (cause === 'request' && !/prefill/i.test(failure.message)) return textOnly(failure.text)
-  return { content: failure.text, components: [buttonRow([button({ customId: id(cause), label: 'Resume', style: ButtonStyle.Primary })])] }
+  return { content: failure.text, components: [buttonRow([button({ customId: id(cause), label: 'Resume', style: ButtonStyle.Success })])] }
 }
 
 export function newWaiting({ error, at, until, attempt, model }: { error: StructuredError; at: number; until: number; attempt: number; model: ModelRef | null }): Waiting {
@@ -106,7 +106,7 @@ export function newWaiting({ error, at, until, attempt, model }: { error: Struct
 export function waitingMessage({ waiting, models, first = [] }: { waiting: Waiting; models: Readonly<Record<string, { name: string }>>; first?: readonly string[] }): UiMessage {
   const id = (cause: string) => `${RUN_RESUME_PREFIX}${waiting.attempt}:${cause}`
   const login = waiting.cause === 'login'
-  const buttons = buttonRow([...(login ? [button({ customId: id('login'), label: 'How to log in' })] : []), button({ customId: id('wait'), label: 'Retry now', style: ButtonStyle.Primary })])
+  const buttons = buttonRow([...(login ? [button({ customId: id('login'), label: 'How to log in' })] : []), button({ customId: id('wait'), label: 'Retry now', style: ButtonStyle.Success })])
   const others = resumeModels({ models, first, blocked: waiting.model })
   const content = `${waiting.text}\n${asSubtext(login ? 'The login is not valid. Log in again, then retry now.' : 'It retries by itself at that time. Retry now, or carry on with another model.')}`
   return { content, components: [buttons, ...(others.length ? [selectRow({ customId: id('wait'), placeholder: 'Switch model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : [])] }

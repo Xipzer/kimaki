@@ -57,7 +57,7 @@ function requestMessage({ requestID, request }: { requestID: string; request: Pe
     components: [
       buttonRow([
         button({ customId: id('once'), label: 'Accept', style: ButtonStyle.Success }),
-        button({ customId: id('always'), label: 'Accept Always', style: ButtonStyle.Primary }),
+        button({ customId: id('always'), label: 'Accept Always', style: ButtonStyle.Success }),
         button({ customId: id('reject'), label: 'Deny', style: ButtonStyle.Danger }),
       ]),
     ],

@@ -22,6 +22,7 @@ import {
   type StringSelectMenuInteraction,
   type ModalSubmitInteraction,
   type ButtonInteraction,
+  ButtonStyle,
 } from 'discord.js'
 import type { IntegrationInfo } from '@opencode/client'
 
@@ -417,8 +418,8 @@ export function createLoginRoutes(): InteractionRoutes {
         content: [result.data.url, result.data.instructions, ...(paste ? [pasteHint] : [])].join('\n'),
         components: [
           buttonRow([
-            button({ customId: `login_${code ? 'code' : 'check'}:${id}`, label: code ? 'Enter code' : 'Check login' }),
-            ...(paste ? [button({ customId: `login_paste:${id}`, label: 'Paste redirect URL' })] : []),
+            button({ customId: `login_${code ? 'code' : 'check'}:${id}`, label: code ? 'Enter code' : 'Check login', style: ButtonStyle.Success }),
+            ...(paste ? [button({ customId: `login_paste:${id}`, label: 'Paste redirect URL', style: ButtonStyle.Success })] : []),
             button({ customId: `login_cancel:${id}`, label: 'Cancel' }),
           ]),
         ],

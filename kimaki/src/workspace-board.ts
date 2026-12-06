@@ -90,7 +90,7 @@ function boardActions(markdown: string) {
   }
   return blocks
 }
-const STYLE = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, danger: ButtonStyle.Danger } as const
+const STYLE = { primary: ButtonStyle.Success, secondary: ButtonStyle.Secondary, danger: ButtonStyle.Danger } as const
 const bodyOf = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, '')
 // Discord shows the same choices as real buttons on the carrier: one row per block, at most five.
 function boardButtons(text: string) {
