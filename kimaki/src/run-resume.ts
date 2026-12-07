@@ -81,7 +81,7 @@ export function failureMessage({ failure, models, first = [] }: { failure: Failu
     const why = cause === 'account'
       ? 'The account is out of credit or at its limit. Resume once it is topped up or has reset, or carry on with another model.'
       : 'This model is not available. Pick another model to carry on.'
-    const select = others.length ? [selectRow({ customId: id(cause), placeholder: cause === 'account' ? 'Switch model' : 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : []
+    const select = others.length ? [selectRow({ customId: `${id(cause)}:pick`, placeholder: cause === 'account' ? 'Switch model' : 'Resume on another model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : []
     const resume = cause === 'account' ? [buttonRow([button({ customId: id('account'), label: 'Resume', style: ButtonStyle.Success })])] : []
     if (resume.length + select.length === 0) return textOnly(`${failure.text}\n${asSubtext(why)}`)
     return { content: `${failure.text}\n${asSubtext(why)}`, components: [...resume, ...select] }
@@ -109,7 +109,7 @@ export function waitingMessage({ waiting, models, first = [] }: { waiting: Waiti
   const buttons = buttonRow([...(login ? [button({ customId: id('login'), label: 'How to log in' })] : []), button({ customId: id('wait'), label: 'Retry now', style: ButtonStyle.Success })])
   const others = resumeModels({ models, first, blocked: waiting.model })
   const content = `${waiting.text}\n${asSubtext(login ? 'The login is not valid. Log in again, then retry now.' : 'It retries by itself at that time. Retry now, or carry on with another model.')}`
-  return { content, components: [buttons, ...(others.length ? [selectRow({ customId: id('wait'), placeholder: 'Switch model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : [])] }
+  return { content, components: [buttons, ...(others.length ? [selectRow({ customId: `${id('wait')}:pick`, placeholder: 'Switch model', options: others.map(([ref, m]) => ({ label: m.name.slice(0, 100), value: ref })) })] : [])] }
 }
 
 export function newFailure({ error, at, model }: { error: StructuredError; at: number; model: ModelRef | null }): Failure {
