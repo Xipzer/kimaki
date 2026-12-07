@@ -132,3 +132,19 @@ test('fork: Resume and Retry now are green (go actions), How to log in stays gre
   expect(waiting).toContain(`"custom_id":"run-resume:a9:wait","label":"Retry now","style":${ButtonStyle.Success}`)
   expect(waiting).toContain(`"label":"How to log in","style":${ButtonStyle.Secondary}`)
 })
+
+test('fork: every control of a failure or waiting line has its own custom id (Discord refuses duplicates)', async () => {
+  const { waitingMessage } = await import('./run-resume.ts')
+  const models = { 'anthropic/claude-opus-5-5': { name: 'Opus' }, 'local/fast': { name: 'Local fast' } }
+  const ids = (message: { components?: readonly unknown[] }) => [...JSON.stringify(message.components).matchAll(/"custom_id":"([^"]+)"/g)].map((match) => match[1])
+  const lines = [
+    waitingMessage({ waiting: { attempt: 'w1', cause: 'account', text: 'retrying', model: 'anthropic/claude-opus-5-5', until: 0 } as never, models }),
+    waitingMessage({ waiting: { attempt: 'w2', cause: 'login', text: 'retrying', model: 'anthropic/claude-opus-5-5', until: 0 } as never, models }),
+    failureMessage({ failure: { attempt: 'f1', cause: 'account', text: '✗ credit', message: 'credit', model: 'anthropic/claude-opus-5-5' }, models }),
+  ]
+  for (const line of lines) {
+    const all = ids(line)
+    expect(all.length).toBeGreaterThan(1)
+    expect(new Set(all).size).toBe(all.length)
+  }
+})
