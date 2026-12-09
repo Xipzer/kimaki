@@ -50,11 +50,14 @@ export function looksLikeBriefing(value: unknown): boolean {
 
 const run = promisify(execFile)
 // A picture too large for the page is made smaller with what the machine has (ImageMagick, or sips on a Mac).
+// A GIF too large to carry as it is becomes a still of its first frame (an animated GIF made into a JPEG gives one
+// file per frame otherwise). GIFs that fit, up to about 6 MB, are carried as they are and keep moving.
 async function shrink(absolute: string): Promise<Buffer | null> {
   const out = path.join(os.tmpdir(), `kimaki-briefing-${process.pid}-${Date.now()}.jpg`)
+  const source = /\.gif$/i.test(absolute) ? `${absolute}[0]` : absolute
   const tries: [string, string[]][] = [
-    ['magick', [absolute, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
-    ['convert', [absolute, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
+    ['magick', [source, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
+    ['convert', [source, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
     ['sips', ['-Z', '1600', '-s', 'format', 'jpeg', absolute, '--out', out]],
   ]
   try {

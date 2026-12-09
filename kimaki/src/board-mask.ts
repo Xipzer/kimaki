@@ -1,4 +1,4 @@
-// Fork: copied unchanged from public Vocorum d411c35b: src/workspace-board.ts from "// --- Masking"
+// Fork: copied unchanged from public Vocorum d411c35b (masking as of 6f838039): src/workspace-board.ts from "// --- Masking"
 // through cleanBlock, then maskBlocks, and SECRET_NAME and SECRET_PATTERNS from src/discord/local.ts.
 // It is the hub's own masking, run before publishing so the hub stores exactly what Kimaki sent.
 import { blockText, checkBlock, readBlock, splitBoard, type Parsed } from './board-blocks.ts'
@@ -204,7 +204,24 @@ function maskAssigned(text: string) {
   return from ? out + text.slice(from) : text
 }
 
+// Encoded data: a data: URL's base64, or any unbroken base64 run of 1 KB or more with a + or /
+// in it (an inlined picture, a font). In a megabyte of it the key and token shapes match by
+// chance, and no one reads a secret out of it, so it is not scanned. A web token's parts are
+// base64url (no + or /) and are still read; PEM keys are found before this (broken into lines).
+const BASE64_RUN = /(?:data:[\w.+-]+\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,)?[A-Za-z0-9+/]{1024,}={0,2}/g
+export const encodedRuns = (text: string) => [...text.matchAll(BASE64_RUN)].filter((m) => m[0].startsWith('data:') || /[+/]/.test(m[0]))
+
 export function mask(text: string) {
+  if (text.length < 1024) return maskPlain(text)
+  let out = '', from = 0
+  for (const run of encodedRuns(text)) {
+    out += maskPlain(text.slice(from, run.index)) + run[0]
+    from = run.index + run[0].length
+  }
+  return from ? out + maskPlain(text.slice(from)) : maskPlain(text)
+}
+
+function maskPlain(text: string) {
   let safe = text.replace(PEM, REDACTED)
   // The scanner's key and token shapes. Its NAME=value rule is for its rotate list; here the rule above decides.
   for (const [kind, regex] of Object.entries(SECRET_PATTERNS)) if (kind !== 'env_secret') safe = safe.replace(regex, REDACTED)
