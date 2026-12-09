@@ -312,7 +312,7 @@ test('fork: a Workspace item reaches the hub through the bot that is on it, and 
   }
 }, 90_000)
 
-test('fork: a Briefing goes to the hub as briefing (an older hub or none: ask in the chat), and Discord answers it with selects or the stepper', async () => {
+test('fork: a Briefing goes to the hub as briefing (an older hub: ask in the chat; no hub: posted in the chat alone), and Discord answers it with selects or the stepper', async () => {
   const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
   const taken: Array<{ kind: unknown; type: unknown; body: string }> = []
   let version = 0
@@ -376,9 +376,18 @@ test('fork: a Briefing goes to the hub as briefing (an older hub or none: ask in
     expect(taken.slice(calls).map((call) => call.kind)).toEqual(['briefing'])
     expect((await shown())[0]?.content).not.toContain('keep open')
 
-    // A session with no hub at all (no peer on one): the same, for a thread with no Workspace.
+    // No hub at all (no peer on one): the same put posts the Briefing in the chat, its pictures attached.
     peers.splice(0, peers.length)
-    expect(String(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json' }))).toContain('This thread has no Vocorum Workspace: ask in the chat')
+    const hubCalls = taken.length
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json' })).toMatchObject({ id: 'needs-you', v: 2 })
+    expect(taken.length).toBe(hubCalls)
+    const alone = await waitFor({ label: 'the Briefing in the chat alone', check: async () => ((m) => (m?.content.includes('keep open') ? m : null))((await shown())[0]) })
+    expect(alone.content).toContain('2 pictures attached')
+    expect(alone.attachments.map((a) => a.filename)).toEqual(['nav-1-before.png', 'nav-2-after.png'])
+    expect(ids(alone)).toEqual([['brief:pick:needs-you:0'], ['brief:pick:needs-you:1'], ['brief:send:needs-you']])
+    await user.selectMenu({ messageId: alone.id, customId: 'brief:pick:needs-you:0', values: ['c1'] })
+    await user.clickButton({ messageId: alone.id, customId: 'brief:send:needs-you' })
+    await waitFor({ label: 'its answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Colour picker: OK to land?: I want changes') ? true : null) })
     peers.splice(0, peers.length, peer)
 
     // Five asks, one only written: one Answer here button, stepped through in a message only the person sees.
