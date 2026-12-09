@@ -8,7 +8,7 @@ export function registerWorkspaceCommand(cli: Goke) {
     .option('--data-dir <path>', DATA_DIR_HELP)
     .option('-s, --session <id>', SESSION_HELP)
     .option('--title <title>', 'Title shown for the item (kept from the last version when left out)')
-    .option('--kind <kind>', 'html (one self-contained page) or doc; taken from the file name when left out')
+    .option('--kind <kind>', 'html (one self-contained page), doc or decisions (a questionnaire .json); taken from the file when left out')
     .option('--show', 'With put: also ask the reader to look. It never opens anything by itself')
     .option('--port <port>', 'site: the port the web app listens on, on this machine')
     .option('--path <path>', 'site: the path to open first (default /)')
@@ -27,7 +27,7 @@ export function registerWorkspaceCommand(cli: Goke) {
       if (operation === 'site' && !(Number.isInteger(port) && port! > 0 && port! < 65536)) fail(new Error('workspace site needs --port <1-65535>.'))
       if (operation !== 'site' && (options.port !== undefined || options.path !== undefined)) fail(new Error('--port and --path go with workspace site.'))
       if (operation === 'put' && !file) fail(new Error('workspace put needs the file.'))
-      if (options.kind !== undefined && options.kind !== 'html' && options.kind !== 'doc') fail(new Error('--kind is html or doc.'))
+      if (options.kind !== undefined && options.kind !== 'html' && options.kind !== 'doc' && options.kind !== 'decisions') fail(new Error('--kind is html, doc or decisions.'))
       const target = targetOrEnv(options.session)
       if (!target.threadId && !target.sessionId) fail(new Error('Pass --session <root session or thread> outside an agent shell.'))
       const input = {
