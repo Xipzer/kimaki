@@ -86,7 +86,7 @@ kimaki_workspace({op:"put", id:"status", file:"briefing.json", title:"Where thin
   thread; a new round is the next version, or a new id. Only the newest version can send.
 - Pictures: `path` names an image in the session or temp folder; it is put inside the page for
   you at full resolution, so the person can zoom into it and read every detail (one too large to
-  carry is made smaller, never below 2400 px on its long side; a GIF up to about 6 MB is kept as it
+  carry is made smaller, as large as still fits, 2400 px on its long side where it can; a GIF up to about 6 MB is kept as it
   is, so it keeps moving). Take screenshots at full size: never shrink them yourself. Text and bullets may use `<b>`, `<i>` and `<code>`; anything
   else shows as typed.
 - Fields: `title`, `subtitle`, `stats [{value, label, note}]`, `callouts [{tone, title, text}]`,
