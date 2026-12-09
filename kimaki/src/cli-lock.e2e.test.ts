@@ -321,6 +321,7 @@ test('CLI help documents the supported P7 commands', async () => {
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         --all                           Every session of this bot
 
+      terminal <state>                  This machine's switch for the Vocorum Dashboard terminal: on, off or status (the hub has its own switch too)
       panel <operation> <slot> [file]   Set, bind or clear the public Board in a registered session thread
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
