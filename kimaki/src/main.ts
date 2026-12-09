@@ -37,6 +37,7 @@ import { createWorkspaceItems } from './workspace-items.ts'
 import { createQueueMerge } from './queue-merge.ts'
 import { createJobs } from './jobs.ts'
 import { createSiteRelay } from './workspace-relay.ts'
+import { createTerminal } from './terminal.ts'
 import { createHubQueues } from './hub-queues.ts'
 import { createHubLive } from './hub-live.ts'
 import { startLoginKeepalive } from './login-keepalive.ts'
@@ -298,7 +299,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     hubUrl,
     hubGateway: privateGateway,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
-    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, items: createWorkspaceItems(), queueMerge: createQueueMerge(), jobs: createJobs(), siteRelay: createSiteRelay(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
+    features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, items: createWorkspaceItems(), queueMerge: createQueueMerge(), jobs: createJobs(), siteRelay: createSiteRelay(), terminal: createTerminal(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
   }
   if (bot.peerDataDirs.length > 0) mirror.adopt = (sessionId, held) => adoptPeerSession(bot, { sessionId, held })
   const scheduler = createScheduler({
@@ -373,6 +374,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(bot.features.jobs.start(bot))
   cleanup.defer(bot.features.queueMerge.start(bot))
   cleanup.defer(bot.features.siteRelay.start(bot))
+  cleanup.defer(bot.features.terminal.start(bot))
   const stopRoutines = watchPeerRoutines(bot)
   cleanup.defer(stopRoutines)
   const stopStatus = watchHubStatus(bot)
