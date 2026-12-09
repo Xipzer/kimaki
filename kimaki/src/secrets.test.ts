@@ -97,3 +97,34 @@ test('kimaki secret run: the value is in the command environment only, and maske
     fs.rmSync(dataDir, { recursive: true, force: true })
   }
 }, 30_000)
+
+test('two bots without a hub do not ask each other in circles', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kimaki-secret-peer-'))
+  const asked: Array<Record<string, unknown>> = []
+  const peer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      asked.push({ url: req.url, ...JSON.parse(body) })
+      res.setHeader('content-type', 'application/json')
+      // The peer has no hub either: asked as forwarded, it answers at once.
+      res.end(JSON.stringify(req.url === '/kimaki/secret.names' ? { data: { names: [] } } : { error: 'No Vocorum hub on this machine: secrets come from the hub vault' }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', resolve))
+  fs.writeFileSync(path.join(dir, 'lock-token'), 't')
+  fs.writeFileSync(path.join(dir, 'lock-port'), String((peer.address() as { port: number }).port))
+  const noHub = { hubGateway: null, token: 'x', peerDataDirs: [dir] } as unknown as Bot
+  try {
+    expect(await secretNames(noHub, '1600')).toEqual([])
+    expect(asked).toEqual([{ url: '/kimaki/secret.names', threadId: '1600', forwarded: true }])
+    // Asked as forwarded itself, a bot without a hub asks no one.
+    expect(await secretNames(noHub, '1601', { forwarded: true })).toEqual([])
+    const refused = await useSecrets(noHub, { names: ['GITHUB_TOKEN'], threadId: '1601', forwarded: true })
+    expect(refused instanceof Error && refused.message).toContain('No Vocorum hub on this machine')
+    expect(asked).toHaveLength(1)
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

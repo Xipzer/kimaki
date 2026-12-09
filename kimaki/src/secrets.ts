@@ -43,16 +43,17 @@ function hubOf(bot: Bot): string | null {
 }
 
 // Values of `names` for an agent in `threadId`. Each one is recorded on the hub as a use.
-export async function useSecrets(bot: Bot, { names, threadId }: { names: readonly string[]; threadId: string }): Promise<Error | { values: Record<string, string> }> {
+// `forwarded`: asked by the other bot of this machine; a bot without a hub then has no one else to ask.
+export async function useSecrets(bot: Bot, { names, threadId, forwarded = false }: { names: readonly string[]; threadId: string; forwarded?: boolean }): Promise<Error | { values: Record<string, string> }> {
   const bad = names.find((name) => !SECRET_NAME.test(name))
   if (bad) return new ConfigError({ reason: `Not a secret name: ${bad}` })
   const hub = hubOf(bot)
   if (!hub) {
-    const forwarded = await callPeer<{ values: Record<string, string> }>(bot, 'secret.use', { names, threadId }).catch((error: Error) => error)
-    if (forwarded instanceof Error) return forwarded
-    if (!forwarded) return new ConfigError({ reason: 'No Vocorum hub on this machine: secrets come from the hub vault' })
-    for (const [name, value] of Object.entries(forwarded.values)) rememberSecret(name, value)
-    return forwarded
+    const answer = forwarded ? null : await callPeer<{ values: Record<string, string> }>(bot, 'secret.use', { names, threadId, forwarded: true }).catch((error: Error) => error)
+    if (answer instanceof Error) return answer
+    if (!answer) return new ConfigError({ reason: 'No Vocorum hub on this machine: secrets come from the hub vault' })
+    for (const [name, value] of Object.entries(answer.values)) rememberSecret(name, value)
+    return answer
   }
   const values: Record<string, string> = {}
   for (const name of names) {
@@ -82,7 +83,7 @@ export async function useSecrets(bot: Bot, { names, threadId }: { names: readonl
 const namesCache = new Map<string, { at: number; names: string[] }>()
 
 // Names an agent in `threadId` may use; [] without a hub or when it does not answer.
-export async function secretNames(bot: Bot, threadId: string): Promise<string[]> {
+export async function secretNames(bot: Bot, threadId: string, { forwarded = false }: { forwarded?: boolean } = {}): Promise<string[]> {
   const cached = namesCache.get(threadId)
   if (cached && Date.now() - cached.at < NAMES_FRESH_MS) return cached.names
   const hub = hubOf(bot)
@@ -90,7 +91,7 @@ export async function secretNames(bot: Bot, threadId: string): Promise<string[]>
     ? await fetch(`${hub}/hub/secrets?thread=${encodeURIComponent(threadId)}`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(10_000) })
       .then(async (response) => (response.ok ? ((await response.json()) as { names?: unknown }).names : null))
       .catch(() => null)
-    : await callPeer<{ names: string[] }>(bot, 'secret.names', { threadId }).then((data) => data?.names ?? null).catch(() => null)
+    : forwarded ? [] : await callPeer<{ names: string[] }>(bot, 'secret.names', { threadId, forwarded: true }).then((data) => data?.names ?? null).catch(() => null)
   if (!Array.isArray(names)) return cached?.names ?? []
   const valid = names.filter((name): name is string => typeof name === 'string' && SECRET_NAME.test(name)).sort()
   namesCache.set(threadId, { at: Date.now(), names: valid })
