@@ -50,20 +50,33 @@ export function looksLikeBriefing(value: unknown): boolean {
 
 const run = promisify(execFile)
 // A picture too large for the page is made smaller with what the machine has (ImageMagick, or sips on a Mac).
-// A picture too large to carry as it is is made smaller with what the machine has (ImageMagick, or sips on a Mac):
+// A picture too large to carry as it is is made smaller with what the machine already has, tried in turn: sips (a
+// Mac), Python's Pillow, ImageMagick. Nothing is installed for it; only when none works is it refused.
 // as large as still fits, since the page's viewer zooms into a picture's own pixels (2400, then 2000, then 1600 on
 // the long side, JPEG quality 82). A GIF too large becomes a still of its first frame (an animated GIF made into a
 // JPEG gives one file per frame otherwise); GIFs that fit, up to about 6 MB, are carried as they are and keep moving.
 const SIDES = [2400, 2000, 1600]
+// Pillow: the first frame, turned upright, no larger than the side on its long edge, as a JPEG of quality 82.
+const PILLOW = [
+  'import sys',
+  'from PIL import Image, ImageOps',
+  'src, out, side = sys.argv[1], sys.argv[2], int(sys.argv[3])',
+  'im = Image.open(src)',
+  'im.seek(0)',
+  'im = ImageOps.exif_transpose(im).convert("RGB")',
+  'im.thumbnail((side, side))',
+  'im.save(out, "JPEG", quality=82)',
+].join('\n')
 async function shrink(absolute: string): Promise<Buffer | null> {
   const out = path.join(os.tmpdir(), `kimaki-briefing-${process.pid}-${Date.now()}.jpg`)
   const source = /\.gif$/i.test(absolute) ? `${absolute}[0]` : absolute
   try {
     for (const side of SIDES) {
       const tries: [string, string[]][] = [
+        ...(process.platform === 'darwin' ? [['sips', ['-Z', String(side), '-s', 'format', 'jpeg', '-s', 'formatOptions', '82', absolute, '--out', out]] as [string, string[]]] : []),
+        ['python3', ['-c', PILLOW, absolute, out, String(side)]],
         ['magick', [source, '-auto-orient', '-resize', `${side}x${side}>`, '-quality', '82', out]],
         ['convert', [source, '-auto-orient', '-resize', `${side}x${side}>`, '-quality', '82', out]],
-        ['sips', ['-Z', String(side), '-s', 'format', 'jpeg', '-s', 'formatOptions', '82', absolute, '--out', out]],
       ]
       for (const [command, args] of tries) {
         if (!(await run(command, args, { timeout: 60_000 }).then(() => true, () => false))) continue
