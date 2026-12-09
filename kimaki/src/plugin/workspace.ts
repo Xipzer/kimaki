@@ -14,7 +14,7 @@ export async function registerWorkspace(ctx: Plugin.Context) {
       'op put publishes `file` under a stable `id` (1-32 of a-z 0-9 -): a new file under the same id is its next version, and an unchanged file is not sent again.',
       'A page is one self-contained .html file (inline script and style, data inlined; it runs with no network and no access to the app): use it for a dashboard, table, chart, form or mockup instead of a long table in chat. The one thing it may load is the hub kit, by path only: /kit/v1/kit.css and /kit/v1/kit.js, never with a host.',
       'A document is .md .txt .csv .json .pdf .png .jpg .gif .webp, or audio or video.',
-      'Several questions for the person at once: publish a questionnaire, plain JSON (kind decisions, or any .json that is one), instead of writing a page for them: {"id","title"?,"intro"?,"items":[{"id","title","why"?,"badge"?,"tone"?,"choices":[{"id","label","style"?: primary|secondary|danger,"detail"?}],"multi"?,"text"?: placeholder for a written answer,"pictures"?:[{"file": a local image, "caption"?}]}]}. The person steps through it and one Send gives you every answer as one turn (Vocorum docs/decisions.md).',
+      'A Briefing (the briefing skill: where things stand plus every decision wanted from the person, answered in place and sent once) is that skill\'s JSON: publish the .json with op put (kind briefing, or any .json that is one) instead of running briefing.py; pictures may name local image files by path. The answers come back as one turn.',
       'The file must be inside the session folder or the temp folder. A file or title that holds what looks like a secret is refused whole: remove the secret and publish again.',
       'show:true with put, or op show with only the id for an item already published, asks the person to look; it never opens anything by itself, so use it only when they must look now. op close removes the item.',
       'op site publishes a web app or dev server running on this machine with `port` (and `path`), shown live in the Workspace at a link that never changes: use it instead of a tunnel or a localhost link. Publishing the same id again with a new port keeps the link.',
@@ -22,7 +22,7 @@ export async function registerWorkspace(ctx: Plugin.Context) {
       'bind:true with put keeps the item in step with the file: each later save is published by itself after ten quiet seconds, also after a restart, so do not call put again for it. A save that holds a secret is not published. put with bind:false stops that, and so does close.',
     ].join(' '),
     input: { type: 'object', required: ['op'], additionalProperties: false, properties: {
-      op: { type: 'string', enum: ['put', 'site', 'show', 'close', 'list'] }, id: { type: 'string' }, port: { type: 'number' }, path: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, kind: { type: 'string', enum: ['html', 'doc', 'decisions'] }, show: { type: 'boolean' }, bind: { type: 'boolean' },
+      op: { type: 'string', enum: ['put', 'site', 'show', 'close', 'list'] }, id: { type: 'string' }, port: { type: 'number' }, path: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' }, kind: { type: 'string', enum: ['html', 'doc', 'briefing'] }, show: { type: 'boolean' }, bind: { type: 'boolean' },
     } },
     async execute(value, { sessionID, signal }) {
       const dest = panelAddress(await ctx.session.get({ sessionID }).catch(() => null))
