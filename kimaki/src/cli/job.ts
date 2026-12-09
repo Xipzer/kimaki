@@ -42,6 +42,15 @@ export function registerJobCommands(cli: Goke) {
       await action({ route: 'job.done', dataDir: options.dataDir, input: { ...targetOrEnv(options.session), id: String(options.id), ...(options.failed !== undefined && { failed: String(options.failed) }), ...(options.wake && { wake: true }) } })
     })
 
+  cli.command('job remove', 'Remove a job card started by mistake')
+    .option('--data-dir <path>', DATA_DIR_HELP)
+    .option('-s, --session <id>', SESSION_HELP)
+    .option('--id <name>', 'Job name')
+    .action(async (options) => {
+      if (!options.id) fail(new Error('Pass --id <name>'))
+      await action({ route: 'job.remove', dataDir: options.dataDir, input: { ...targetOrEnv(options.session), id: String(options.id) } })
+    })
+
   cli.command('job list', 'Live job cards of this session (or of every session with --all)')
     .option('--data-dir <path>', DATA_DIR_HELP)
     .option('-s, --session <id>', SESSION_HELP)

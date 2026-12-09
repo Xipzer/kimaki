@@ -7,7 +7,7 @@ vi.hoisted(() => {
   process.env['KIMAKI_JOB_MIN_STALE_S'] = '1'
 })
 
-import { cardText, progressLine, type Job } from './jobs.ts'
+import { cardText, hubBody, progressLine, type Job } from './jobs.ts'
 import { runLockRoute } from './lock-routes.ts'
 import type { BotHandle } from './main.ts'
 import { send } from './prompt.ts'
@@ -44,13 +44,18 @@ test('the card as text: running, stalled, done, failed, and a job with no total'
   expect(progressLine({ value: null, max: null, unit: null })).toBe('')
 })
 
+test('what a hub gets: its contract fields, the card message once there is one, the failure as error', () => {
+  expect(hubBody(job({ messageId: '77' }))).toEqual({ label: 'Model download', state: 'running', value: 33.2, max: 304.5, unit: 'GB', detail: '8 files', error: null, stale_after_s: 120, message_id: '77', at: 60_000 })
+  expect(hubBody(job({ state: 'failed', reason: 'disk full', endedAt: 90_000, max: 0 }))).toEqual({ label: 'Model download', state: 'failed', value: 33.2, max: null, unit: 'GB', detail: '8 files', error: 'disk full', stale_after_s: 120, at: 90_000 })
+})
+
 test('job set posts one card and edits it in place with no run; it turns stalled, recovers, and done can wake the session', async () => {
   const started = await send(bot, { channelId: twin.channelId, prompt: 'job-marker' })
   if (started instanceof Error) throw started
   await waitForFooter({ discord: twin.discord, threadId: started.threadId })
   const thread = twin.discord.thread(started.threadId)
   const sessionId = started.sessionId!
-  const call = async (name: 'job.set' | 'job.done', input: Record<string, unknown>) => {
+  const call = async (name: 'job.set' | 'job.done' | 'job.remove', input: Record<string, unknown>) => {
     const result = await runLockRoute(bot, { route: name, input: { sessionId, ...input }, signal: new AbortController().signal })
     if (result instanceof Error) throw result
     return result
@@ -86,6 +91,12 @@ test('job set posts one card and edits it in place with no run; it turns stalled
   await waitFor({ label: 'done', check: async () => ((await cards())[0]?.content.startsWith('✓ **Model download** · 200 of 200 GB · 100%') ? true : null) })
   await waitFor({ label: 'woken', timeout: 15_000, check: async () => ((await thread.text()).includes('Download checked.') ? true : null) })
   expect(await cards()).toHaveLength(1)
+  // A card started by mistake is removed, message and all.
+  await call('job.set', { id: 'oops', label: 'Wrong job', value: 1 })
+  await waitFor({ label: 'wrong card', check: async () => ((await thread.getMessages()).some((m) => m.content.includes('**Wrong job**')) ? true : null) })
+  const removed = await runLockRoute(bot, { route: 'job.remove', input: { sessionId, id: 'oops' }, signal: new AbortController().signal })
+  expect(removed).toEqual({ data: { id: 'oops', removed: true } })
+  expect((await thread.getMessages()).some((m) => m.content.includes('**Wrong job**'))).toBe(false)
   // A second done has nothing to close.
   const again = await runLockRoute(bot, { route: 'job.done', input: { sessionId, id: 'dl' }, signal: new AbortController().signal })
   expect(again instanceof Error && again.message).toBe('No running job "dl" in this thread')

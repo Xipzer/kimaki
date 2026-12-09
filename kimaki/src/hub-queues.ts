@@ -172,10 +172,12 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
 
   async function hello() {
     // Fork (hub-live.ts): the same hello offers the live run feed.
-    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live'] })
+    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs'] })
     on = !!response?.ok
     const answer = on ? await response!.clone().json().catch(() => null) as { features?: unknown } | null : null
     bot!.features.live.setOn(on && Array.isArray(answer?.features) && answer.features.includes('live'))
+    // Fork (jobs.ts): a hub with the job routes draws its own card.
+    bot!.features.jobs.setHub(on && Array.isArray(answer?.features) && answer.features.includes('jobs'))
     if (!on) {
       if (response && response.status !== 404) logger.warn(`hub hello: ${response.status}`)
       return
