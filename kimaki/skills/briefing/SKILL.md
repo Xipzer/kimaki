@@ -9,6 +9,16 @@ answer everything in one sitting. It reports and asks at once. In Vocorum it ope
 thread; the person picks, ticks, writes or skips on each item, then sends everything with one
 button, and you get every answer as one turn.
 
+## A strong default, not a cage
+Start from this guide, then make the page as easy as you can for what the person must do. Level it
+up where that helps: a GIF or a short video of a motion, a before/after wipe, a live toggle, a
+slider, another interactive part. Two rules: never worse than this guide, and never a big,
+unfriendly departure from it (better, not different for its own sake). For a part the JSON has no
+field for, write the Briefing as a page of your own with the Workspace kit (`/kit/v2/kit.css` and
+`kit.js`; the JSON goes in `<script type="application/json" data-vk-briefing>`) and add the part
+beside it: the answers and the picture viewer still work. Reuse what the kit has before writing your
+own, and keep the look the kit's.
+
 ## When
 - Two or more decisions for the person, or one decision that needs pictures or context.
 - A status or "what is outstanding" request, even with no decision in it.
@@ -75,7 +85,9 @@ kimaki_workspace({op:"put", id:"status", file:"briefing.json", title:"Where thin
 - `id` is stable: publishing the same id again is the next version. One Briefing at a time per
   thread; a new round is the next version, or a new id. Only the newest version can send.
 - Pictures: `path` names an image in the session or temp folder; it is put inside the page for
-  you (large ones are made smaller; a GIF up to about 6 MB is kept as it is, so it keeps moving). Text and bullets may use `<b>`, `<i>` and `<code>`; anything
+  you at full resolution, so the person can zoom into it and read every detail (one too large to
+  carry is made smaller, never below 2400 px on its long side; a GIF up to about 6 MB is kept as it
+  is, so it keeps moving). Take screenshots at full size: never shrink them yourself. Text and bullets may use `<b>`, `<i>` and `<code>`; anything
   else shows as typed.
 - Fields: `title`, `subtitle`, `stats [{value, label, note}]`, `callouts [{tone, title, text}]`,
   `sections [{title, hint, items}]` (`submit_here: true` puts the answers bar under another

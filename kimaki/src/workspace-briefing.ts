@@ -50,21 +50,27 @@ export function looksLikeBriefing(value: unknown): boolean {
 
 const run = promisify(execFile)
 // A picture too large for the page is made smaller with what the machine has (ImageMagick, or sips on a Mac).
-// A GIF too large to carry as it is becomes a still of its first frame (an animated GIF made into a JPEG gives one
-// file per frame otherwise). GIFs that fit, up to about 6 MB, are carried as they are and keep moving.
+// A picture too large to carry as it is is made smaller with what the machine has (ImageMagick, or sips on a Mac):
+// as large as still fits, since the page's viewer zooms into a picture's own pixels (2400, then 2000, then 1600 on
+// the long side, JPEG quality 82). A GIF too large becomes a still of its first frame (an animated GIF made into a
+// JPEG gives one file per frame otherwise); GIFs that fit, up to about 6 MB, are carried as they are and keep moving.
+const SIDES = [2400, 2000, 1600]
 async function shrink(absolute: string): Promise<Buffer | null> {
   const out = path.join(os.tmpdir(), `kimaki-briefing-${process.pid}-${Date.now()}.jpg`)
   const source = /\.gif$/i.test(absolute) ? `${absolute}[0]` : absolute
-  const tries: [string, string[]][] = [
-    ['magick', [source, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
-    ['convert', [source, '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out]],
-    ['sips', ['-Z', '1600', '-s', 'format', 'jpeg', absolute, '--out', out]],
-  ]
   try {
-    for (const [command, args] of tries) {
-      if (await run(command, args, { timeout: 60_000 }).then(() => true, () => false)) {
+    for (const side of SIDES) {
+      const tries: [string, string[]][] = [
+        ['magick', [source, '-auto-orient', '-resize', `${side}x${side}>`, '-quality', '82', out]],
+        ['convert', [source, '-auto-orient', '-resize', `${side}x${side}>`, '-quality', '82', out]],
+        ['sips', ['-Z', String(side), '-s', 'format', 'jpeg', '-s', 'formatOptions', '82', absolute, '--out', out]],
+      ]
+      for (const [command, args] of tries) {
+        if (!(await run(command, args, { timeout: 60_000 }).then(() => true, () => false))) continue
         const bytes = await fs.promises.readFile(out).catch(() => null)
         if (bytes && bytes.length <= PICTURE_BYTES) return bytes
+        // Made, but still too large: the next, smaller side.
+        if (bytes) break
       }
     }
     return null
