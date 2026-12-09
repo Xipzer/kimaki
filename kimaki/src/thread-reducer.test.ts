@@ -712,6 +712,7 @@ test('splitReplies: each tag at a line start begins a reply part; tags in code o
       ],
     ]
   `)
+})
 
 test('a snapshot read before newer events does not end the run or forget a started tool', () => {
   const events = loadFixture('tools.events.jsonl')
