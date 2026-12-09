@@ -91,7 +91,8 @@ export async function knownCopies(bot: Bot): Promise<ThreadCopy[]> {
   return [...hubMap(bot)].map(([copy, hub]) => ({ copy, thread: hub.thread }))
 }
 
-// Hub side: tell the hub. A pair it refuses (a thread it does not know, a copy in another channel) is left out, not the rest.
+// Hub side: tell the hub. A pair it refuses (a thread it does not know or not of our servers, a copy in another channel)
+// is left out, not the rest.
 export async function sendCopies(bot: Pick<Bot, 'hubGateway' | 'token'>, copies: readonly ThreadCopy[]): Promise<number> {
   if (!bot.hubGateway || copies.length === 0) return 0
   const put = async (batch: readonly ThreadCopy[]) => {
@@ -112,7 +113,7 @@ export async function sendCopies(bot: Pick<Bot, 'hubGateway' | 'token'>, copies:
       logger.warn('this hub takes no thread copies yet')
       return added
     }
-    if (sent.response?.status !== 404 && sent.response?.status !== 409) { logger.warn(`thread copies not sent: ${sent.response?.status ?? 'no answer'} ${sent.said.slice(0, 120)}`); return added }
+    if (![403, 404, 409].includes(sent.response?.status ?? 0)) { logger.warn(`thread copies not sent: ${sent.response?.status ?? 'no answer'} ${sent.said.slice(0, 120)}`); return added }
     for (const pair of batch) {
       const one = await put([pair])
       if (one.response?.ok) added += one.added
