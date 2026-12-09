@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 
-import { inspectFile, resolveItemFile } from './workspace-items.ts'
+import { inspectFile, resolveItemFile, scannable } from './workspace-items.ts'
+import { maskSecrets, secretMap } from './secret-mask.ts'
 
 const dirs: string[] = []
 const temp = (prefix: string) => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); dirs.push(dir); return dir }
@@ -60,4 +61,28 @@ test('the digest is of the whole file, and a secret is found also across the pie
   const clean = 'z,'.repeat(4_700_000)
   fs.writeFileSync(big, clean)
   expect(await inspectFile({ absolute: big, text: true })).toEqual({ digest: crypto.createHash('sha256').update(clean).digest('hex'), secret: false })
+})
+
+test('embedded pictures are not scanned for secrets: a key-like run inside base64 passes, the same text outside does not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-'))
+  const key = ['AKIA', '0123456789QRSTUV'].join('')
+  const picture = `data:image/jpeg;base64,${'A'.repeat(2000)}${key}${'B'.repeat(2000)}`
+  fs.writeFileSync(path.join(dir, 'page.html'), `<img src="${picture}">`)
+  expect((await inspectFile({ absolute: path.join(dir, 'page.html'), text: true })).secret).toBe(false)
+  fs.writeFileSync(path.join(dir, 'leak.html'), `<img src="${picture}"><p>${key}</p>`)
+  expect((await inspectFile({ absolute: path.join(dir, 'leak.html'), text: true })).secret).toBe(true)
+  // A run cut by a piece boundary: the next piece starts inside it.
+  expect(scannable(`${'A'.repeat(300)}${key}${'B'.repeat(300)}" alt="x">`, true).text).toBe('" alt="x">')
+  expect(scannable(`${key} rest`).text).toBe(`${key} rest`)
+  expect(scannable(`<img src="data:image/png;base64,${'A'.repeat(10)}`).open).toBe(32)
+  // A picture larger than a scan piece, with a key-like run past the first piece.
+  const huge = `<img src="data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}${key}${'A'.repeat(1000)}">`
+  fs.writeFileSync(path.join(dir, 'huge.html'), huge)
+  expect((await inspectFile({ absolute: path.join(dir, 'huge.html'), text: true })).secret).toBe(false)
+})
+
+test('a vault value inside an embedded picture is left as it is, so the picture is not broken; outside it is masked', () => {
+  const values = secretMap({ TOKEN: 'Zx9q' })
+  const picture = `data:image/png;base64,${'A'.repeat(3000)}Zx9q${'A'.repeat(3000)}`
+  expect(maskSecrets(`{"src":"${picture}","note":"Zx9q"}`, values)).toBe(`{"src":"${picture}","note":"[secret: TOKEN]"}`)
 })
