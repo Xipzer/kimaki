@@ -64,3 +64,11 @@ test('on Discord: up to four asks of one choice or boxes are selects and Send; m
   const status = { ...b, sections: [{ title: 'Landed', submit_here: false, items: [{ ...b.sections[0]!.items[0]!, choices: [] }] }] }
   expect(briefingMessage({ item: 'needs-you', title: 'x', v: 1, form: status }).components).toEqual([])
 })
+
+test('a GIF is carried as it is (it keeps moving), not made into a still', async () => {
+  const dir = folder()
+  const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(3000, 7)])
+  fs.writeFileSync(path.join(dir, 'shots', 'moving.gif'), gif)
+  const b = await read(dir, 'gif.json', { title: 'G', sections: [{ title: 'S', items: [{ id: 'g', title: 'Moving', pictures: [{ path: 'shots/moving.gif', caption: 'Live' }] }] }] })
+  expect((b as Exclude<typeof b, Error | null>).sections[0]!.items[0]!.pictures).toEqual([{ src: `data:image/gif;base64,${gif.toString('base64')}`, caption: 'Live' }])
+})

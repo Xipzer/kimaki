@@ -90,3 +90,15 @@ test('a vault value inside an embedded picture is left as it is, so the picture 
   const picture = `data:image/png;base64,${'A'.repeat(3000)}Zx9q${'A'.repeat(3000)}`
   expect(maskSecrets(`{"src":"${picture}","note":"Zx9q"}`, values)).toBe(`{"src":"${picture}","note":"[secret: TOKEN]"}`)
 })
+
+test('the shared masker leaves an inlined picture unread: a Google key shape inside a GIF data: URL is not a secret, beside it it is', async () => {
+  const { maskSecrets: maskBoard } = await import('./board-mask.ts')
+  const shape = ['AIza', 'B'.repeat(35)].join('')
+  const gif = `data:image/gif;base64,R0lGODlh${'Q+/w'.repeat(400)}${shape}${'Q+/w'.repeat(400)}`
+  const page = `<img src="${gif}">`
+  expect(maskBoard(page)).toBe(page)
+  expect(maskBoard(`${page}<p>${shape}</p>`)).not.toContain(`<p>${shape}</p>`)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gif-'))
+  fs.writeFileSync(path.join(dir, 'briefing.html'), page)
+  expect((await inspectFile({ absolute: path.join(dir, 'briefing.html'), text: true })).secret).toBe(false)
+})

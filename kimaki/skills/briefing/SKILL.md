@@ -75,7 +75,7 @@ kimaki_workspace({op:"put", id:"status", file:"briefing.json", title:"Where thin
 - `id` is stable: publishing the same id again is the next version. One Briefing at a time per
   thread; a new round is the next version, or a new id. Only the newest version can send.
 - Pictures: `path` names an image in the session or temp folder; it is put inside the page for
-  you (large ones are made smaller). Text and bullets may use `<b>`, `<i>` and `<code>`; anything
+  you (large ones are made smaller; a GIF up to about 6 MB is kept as it is, so it keeps moving). Text and bullets may use `<b>`, `<i>` and `<code>`; anything
   else shows as typed.
 - Fields: `title`, `subtitle`, `stats [{value, label, note}]`, `callouts [{tone, title, text}]`,
   `sections [{title, hint, items}]` (`submit_here: true` puts the answers bar under another
