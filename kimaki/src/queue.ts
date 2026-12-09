@@ -18,7 +18,7 @@
 // The Discord handlers live in ingress.ts: this file must not import writers.
 
 import type { JsonValue, SessionInboxInfo, SessionMessageInfo, V2Event } from '@opencode/client'
-import type { Draft } from 'immer'
+import { current, isDraft, type Draft } from 'immer'
 
 import type { Bot } from './bot.ts'
 import { peerRoutineEcho } from './held-routine.ts'
@@ -263,7 +263,10 @@ export function deliverQueued(slice: Slice & { inboxID: string }) {
   if (!item || copyOnReceipt(item.mirror) || (!item.acked && !item.echo)) return
   slice.draft.lastKind = null
   if (item.acked) return markStarted(slice, item)
-  slice.emit({ type: 'send', text: item.echo ?? formatEcho(item), echo: true, ...(item.mirror && { mirror: item.mirror }) })
+  // Fork: the mirrored prompt leaves the draft as a plain object. The effect is used after the reducer returns,
+  // when a draft is revoked ("Cannot perform 'get' on a proxy that has been revoked" crashed the bot).
+  const mirror = item.mirror && isDraft(item.mirror) ? current(item.mirror) : item.mirror
+  slice.emit({ type: 'send', text: item.echo ?? formatEcho(item), echo: true, ...(mirror && { mirror }) })
 }
 
 export function cancelQueued(slice: Slice & { inboxID: string }) {
