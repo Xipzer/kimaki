@@ -121,6 +121,21 @@ export async function resolveItemFile({ directory, file }: { directory: string; 
 
 // The digest of the file, and whether its text holds what looks like a secret. Read in pieces
 // that overlap, so a secret across a boundary is still seen whole.
+// Embedded pictures (data: URLs) are not text: a megabyte of base64 holds a key-like run by chance, and a page
+// with pictures was refused at random. Their runs are left out of the scan, also one cut by a piece boundary.
+const DATA_URL = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g
+const BASE64_RUN_START = /^[A-Za-z0-9+/=]+/
+// `continued`: the piece before ended inside a picture whose start is not in this piece, so this one starts inside
+// it. `open`: this piece ends inside one, and how far back it started.
+export function scannable(text: string, continued = false): { text: string; open: number | null } {
+  let open: number | null = null
+  const out = text.replace(DATA_URL, (run, at: number) => {
+    if (at + run.length === text.length) open = text.length - at
+    return 'data:'
+  })
+  return { text: continued ? out.replace(BASE64_RUN_START, '') : out, open }
+}
+
 export async function inspectFile({ absolute, text }: { absolute: string; text: boolean }): Promise<{ digest: string; secret: boolean }> {
   const hash = crypto.createHash('sha256')
   const handle = await fs.promises.open(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
@@ -129,6 +144,7 @@ export async function inspectFile({ absolute, text }: { absolute: string; text: 
     let position = 0
     let hashed = 0
     let secret = false
+    let inside = false
     for (;;) {
       const { bytesRead } = await handle.read(piece, 0, piece.length, position)
       if (bytesRead === 0) break
@@ -136,8 +152,10 @@ export async function inspectFile({ absolute, text }: { absolute: string; text: 
       hash.update(piece.subarray(hashed - position, bytesRead))
       hashed = position + bytesRead
       if (text && !secret) {
-        const part = piece.subarray(0, bytesRead).toString('utf8')
-        secret = maskSecrets(part) !== part
+        const part = scannable(piece.subarray(0, bytesRead).toString('utf8'), inside)
+        secret = maskSecrets(part.text) !== part.text
+        // The next piece starts SCAN_OVERLAP bytes back: inside this picture only if it began before that.
+        inside = part.open !== null && part.open > SCAN_OVERLAP
       }
       if (bytesRead < piece.length) break
       position += bytesRead - SCAN_OVERLAP
