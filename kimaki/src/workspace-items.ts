@@ -125,6 +125,7 @@ export async function resolveItemFile({ directory, file }: { directory: string; 
 // with pictures was refused at random. Their runs are left out of the scan, also one cut by a piece boundary.
 const DATA_URL = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g
 const BASE64_RUN_START = /^[A-Za-z0-9+/=]+/
+const BASE64_RUN = /[A-Za-z0-9+/]{1024,}={0,2}/g
 // `continued`: the piece before ended inside a picture whose start is not in this piece, so this one starts inside
 // it. `open`: this piece ends inside one, and how far back it started.
 export function scannable(text: string, continued = false): { text: string; open: number | null } {
@@ -133,7 +134,10 @@ export function scannable(text: string, continued = false): { text: string; open
     if (at + run.length === text.length) open = text.length - at
     return 'data:'
   })
-  return { text: continued ? out.replace(BASE64_RUN_START, '') : out, open }
+  // As the hub judges: any unbroken base64 run of 1 KB or more with a + or / in it is data too. Base64url (web
+  // tokens) has neither, so it is still read.
+  const bare = out.replace(BASE64_RUN, (run) => (/[+/]/.test(run) ? '' : run))
+  return { text: continued ? bare.replace(BASE64_RUN_START, '') : bare, open }
 }
 
 export async function inspectFile({ absolute, text }: { absolute: string; text: boolean }): Promise<{ digest: string; secret: boolean }> {
