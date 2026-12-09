@@ -293,6 +293,29 @@ test('CLI help documents the supported P7 commands', async () => {
         --data-dir <path>               Data directory (default: ~/.kimaki)
         --thread <id>                   Thread (default: this agent shell's)
 
+      job set                           Show or update a live job card in the thread (same --id: the same card, edited in place)
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --id <name>                     Job name: 1 to 32 of a-z, 0-9 and -
+        --label <text>                  What the job is (needed on the first call)
+        --value <n>                     Progress so far
+        --max <n>                       Total
+        --unit <text>                   Unit of value and max, e.g. GB
+        --detail <text>                 A short extra, e.g. "8 files" or the last log line
+        --stale-after <seconds>         Shown as stalled when no update came for this long (default 120)
+
+      job done                          Close a live job card
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --id <name>                     Job name
+        --failed <why>                  The job failed: shown on the card
+        --wake                          Prompt the session once now that the job has ended
+
+      job list                          Live job cards of this session (or of every session with --all)
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --all                           Every session of this bot
+
       panel <operation> <slot> [file]   Set, bind or clear the public Board in a registered session thread
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)

@@ -12,6 +12,7 @@ import { registerAgentUiCommands, registerDiscordCommands } from './cli/discord.
 import { registerPanelCommand } from './cli/panel.ts'
 import { registerWorkspaceCommand } from './cli/workspace.ts'
 import { registerSecretCommands } from './cli/secret.ts'
+import { registerJobCommands } from './cli/job.ts'
 import { registerChannelPreferenceCommands, registerChannelWorktreeCommand, registerProjectCommands, registerWorktreeCommands } from './cli/project.ts'
 import { registerScheduleCommands, registerSendCommand } from './cli/schedule.ts'
 import { registerSessionActionCommands, registerSessionHistoryCommands, registerSessionQueryCommands } from './cli/session.ts'
@@ -30,6 +31,7 @@ registerChannelPreferenceCommands(cli)
 registerSessionActionCommands(cli)
 registerAgentUiCommands(cli)
 registerSecretCommands(cli)
+registerJobCommands(cli)
 registerPanelCommand(cli)
 registerWorkspaceCommand(cli)
 registerLoginCommands(cli)

@@ -47,6 +47,8 @@ import { noAnswerError, parseRemoteResult, remoteEnvelope, promptFilePath, REMOT
 import { parseTextMessage, type Route } from './routes.ts'
 import { syncPostInstructions } from './post-relay.ts'
 import { syncSecretInstructions } from './secrets.ts'
+import { syncJobInstructions } from './jobs.ts'
+import { whenIdle } from './when-idle.ts'
 import { allMessages } from './session-events.ts'
 import { linkRemote, recordPromptLinks, sourceLine } from './session-links.ts'
 import { addFollowers, agentSelection, ensureSessionMarker, forkBtw, isSessionGone, liveProject, replaceGoneSession, startSession, switchAgent, switchModel, withVariant, conversationProject } from './sessions.ts'
@@ -555,10 +557,13 @@ export async function dispatch(
   const sessionId = replaced ?? bound
   // Fork: the sending session and sessions the text names become linked sessions (session-links.ts).
   await recordPromptLinks(bot, { sessionId, text: routeText(route), senderSessionId: sender?.sessionId })
-  // Fork (post-relay.ts): `kimaki post` is explained to the agent while the relay is on.
-  await syncPostInstructions(bot, sessionId)
-  // Fork (secrets.ts): the vault names this thread may use; a slow hub does not hold the prompt (2 s at most).
-  await Promise.race([syncSecretInstructions(bot, { sessionId, threadId: conversation.id }), sleep(2_000)])
+  // Fork: instruction entries of this session (post relay, vault names, the live job card), written between
+  // runs only (when-idle.ts); a slow hub does not hold the prompt (2 s at most).
+  await whenIdle(bot, conversation.id, async () => {
+    await syncPostInstructions(bot, sessionId)
+    await Promise.race([syncSecretInstructions(bot, { sessionId, threadId: conversation.id }), sleep(2_000)])
+    await syncJobInstructions(bot, sessionId)
+  })
   const project = replaced ? await conversationProject(bot, conversation) : found
   if (project instanceof Error) return project
   const marked = await ensureSessionMarker(bot, {
