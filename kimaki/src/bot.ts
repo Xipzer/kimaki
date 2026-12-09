@@ -37,6 +37,7 @@ import type { ScheduledRun } from './system-prompt.ts'
 import type { TranscriptionBaseUrls } from './voice.ts'
 import type { RealtimeBaseUrls, VoiceCalls } from './voice-call.ts'
 import type { Terminal } from './terminal.ts'
+import type { MachineStatus } from './machine-status.ts'
 
 const logger = createLogger('BOT')
 
@@ -74,6 +75,8 @@ export type BotFeatures = {
   siteRelay: SiteRelay
   // Fork (terminal.ts): the Dashboard's terminal on this machine, opened only by the hub.
   terminal: Terminal
+  // Fork (machine-status.ts): CPU, memory, disk and the log tail for the Dashboard, on the hub's request.
+  machineStatus: MachineStatus
   queues: HubQueues
   live: HubLive
 }
