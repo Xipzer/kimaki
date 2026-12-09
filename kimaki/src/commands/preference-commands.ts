@@ -9,6 +9,7 @@
 //   /<agent>-agent  ─▶ same, optional prompt and variant
 //   /model          ─▶ provider ─▶ model ─▶ variant (if any) ─▶ scope: session | channel | global
 //                   └▶ reset buttons: session model ─▶ channel default, channel model ─▶ removed
+//   /model model: variant: scope: ─▶ the same write without the wizard (autocomplete: models, levels)
 //   /model-variant  ─▶ variant of the current model ─▶ scope
 //   /verbosity      ─▶ text | tools for the channel
 //   /toggle-coordinator ─▶ coordinator mode on | off for the channel
@@ -415,28 +416,106 @@ async function renderStep(
   )
 }
 
+// The one write of a model choice, for the wizard and for /model with options. Returns the reply.
+async function writeModel(
+  bot: Bot,
+  { target, model, providerName, scope }: { target: InteractionTarget; model: ModelChoice; providerName: string; scope: string },
+): Promise<Error | string> {
+  const sessionId = target.sessionId
+  const result =
+    scope === 'session' && sessionId
+      ? await switchModel(bot, { sessionId, model })
+      : scope === 'global'
+        ? await setGlobalModel(bot, { model })
+        : await setChannelModel(bot, { channelId: target.channelId, model })
+  if (result instanceof Error) return result
+  const label = `**${providerName}** / **${model.id}**${model.variant ? ` (${model.variant})` : ''}\n\`${modelLabel(model)}\``
+  return scope === 'session' && sessionId
+    ? `Model set for this session:\n${label}\nApplies from the next step.`
+    : scope === 'global'
+      ? `Model preference set for all channels:\n${label}\nNew sessions use this model, except in channels with their own model.`
+      : `Model preference set for this channel:\n${label}\nAll new sessions in this channel will use this model.`
+}
+
 async function applyModel(
   bot: Bot,
   { interaction, wizard, scope }: { interaction: StringSelectMenuInteraction; wizard: ModelWizard; scope: string },
 ) {
   if (!wizard.providerID || !wizard.modelID || !wizard.providerName) return
   const model: ModelChoice = { providerID: wizard.providerID, id: wizard.modelID, variant: wizard.variant }
-  const sessionId = wizard.target.sessionId
-  const result =
-    scope === 'session' && sessionId
-      ? await switchModel(bot, { sessionId, model })
-      : scope === 'global'
-        ? await setGlobalModel(bot, { model })
-        : await setChannelModel(bot, { channelId: wizard.target.channelId, model })
-  if (result instanceof Error) return replyError(interaction, result)
-  const label = `**${wizard.providerName}** / **${wizard.modelID}**${model.variant ? ` (${model.variant})` : ''}\n\`${modelLabel(model)}\``
-  const content =
-    scope === 'session'
-      ? `Model set for this session:\n${label}\nApplies from the next step.`
-      : scope === 'global'
-        ? `Model preference set for all channels:\n${label}\nNew sessions use this model, except in channels with their own model.`
-        : `Model preference set for this channel:\n${label}\nAll new sessions in this channel will use this model.`
+  const content = await writeModel(bot, { target: wizard.target, model, providerName: wizard.providerName, scope })
+  if (content instanceof Error) return replyError(interaction, content)
   await interaction.editReply({ content, components: [] })
+}
+
+// /model model: variant: scope: without the wizard, for apps that change many sessions at once.
+// `model` is providerID/modelID (default: the model in use), `variant` a thinking level or
+// "none", `scope` session (default in a session thread), channel (default elsewhere) or global.
+async function modelDirect(
+  bot: Bot,
+  interaction: ChatInputCommandInteraction,
+  target: InteractionTarget,
+  given: { model: string | null; variant: string | null; scope: string | null },
+) {
+  const models = await enabledModels(bot, target.directory)
+  if (models instanceof Error) return replyError(interaction, models)
+  let info
+  if (given.model) {
+    const slash = given.model.indexOf('/')
+    const providerID = given.model.slice(0, slash), id = given.model.slice(slash + 1)
+    info = slash > 0 ? models.find((candidate) => candidate.providerID === providerID && candidate.id === id) : undefined
+    if (!info) return replyError(interaction, new ConfigError({ reason: `\`${given.model}\` is not an enabled model here. Pick one from the list.` }))
+  } else {
+    const base = await baseModel(bot, { target })
+    if (base instanceof Error) return replyError(interaction, base)
+    info = base.info
+  }
+  // A thinking level the model has, or none; without one the model runs at its default.
+  const variant = given.variant && given.variant !== 'none' && given.variant !== NONE_VARIANT ? given.variant : null
+  if (variant && !info.variants.some((candidate) => candidate.id === variant)) {
+    const known = info.variants.map((candidate) => `\`${candidate.id}\``).join(', ') || 'none'
+    return replyError(interaction, new ConfigError({ reason: `\`${info.providerID}/${info.id}\` has no thinking level \`${variant}\`. Available: ${known}` }))
+  }
+  const scope = given.scope ?? (target.sessionId ? 'session' : 'channel')
+  if (scope === 'session' && !target.sessionId) return replyError(interaction, new ConfigError({ reason: 'This channel has no session. Use scope channel or global.' }))
+  const content = await writeModel(bot, { target, model: { providerID: info.providerID, id: info.id, variant }, providerName: info.providerName, scope })
+  if (content instanceof Error) return replyError(interaction, content)
+  await interaction.editReply({ content })
+}
+
+// Autocomplete of /model: enabled models as providerID/modelID, the one in use first; thinking
+// levels of the model picked in `model`, else of the model in use.
+async function modelChoices(bot: Bot, interaction: AutocompleteInteraction) {
+  const target = await resolveTarget(bot, interaction.channelId)
+  if (target instanceof Error) return respondChoices(interaction, target)
+  const focused = interaction.options.getFocused(true)
+  const query = String(focused.value ?? '').toLowerCase()
+  const models = await enabledModels(bot, target.directory)
+  if (models instanceof Error) return respondChoices(interaction, models)
+  const now = await current(bot, target)
+  const inUse = now instanceof Error ? null : now.model
+  if (focused.name === 'model') {
+    const using = (model: { providerID: string; id: string }) => Boolean(inUse && inUse.providerID === model.providerID && inUse.id === model.id)
+    return respondChoices(
+      interaction,
+      models
+        .filter((model) => `${model.providerName} ${model.name} ${model.providerID}/${model.id}`.toLowerCase().includes(query))
+        .sort((a, b) => Number(using(b)) - Number(using(a)) || a.providerName.localeCompare(b.providerName) || a.name.localeCompare(b.name))
+        .map((model) => ({ name: `${model.providerName} · ${model.name}`, value: `${model.providerID}/${model.id}` })),
+    )
+  }
+  if (focused.name === 'variant') {
+    const picked = interaction.options.getString('model')
+    const info = picked
+      ? models.find((model) => `${model.providerID}/${model.id}` === picked)
+      : inUse ? models.find((model) => model.providerID === inUse.providerID && model.id === inUse.id) : undefined
+    if (!info) return respondChoices(interaction, [])
+    return respondChoices(
+      interaction,
+      [{ name: 'None (default)', value: 'none' }, ...info.variants.map((variant) => ({ name: variant.id, value: variant.id }))].filter((choice) => choice.value.includes(query) || choice.name.toLowerCase().includes(query)),
+    )
+  }
+  return respondChoices(interaction, [])
 }
 
 // --- /verbosity
@@ -513,6 +592,8 @@ export function createPreferenceRoutes(): InteractionRoutes {
     const target = await resolveTarget(bot, interaction.channelId)
     if (target instanceof Error) return replyError(interaction, target)
     await interaction.deferReply()
+    const given = { model: interaction.options.getString('model'), variant: interaction.options.getString('variant'), scope: interaction.options.getString('scope') }
+    if (given.model || given.variant) return modelDirect(bot, interaction, target, given)
     const wizard: ModelWizard = { target, providerID: null, providerName: null, modelID: null, variant: null }
     return renderStep(bot, { interaction, hash: remember(wizard), wizard, step: 'provider' })
   }
@@ -609,7 +690,21 @@ export function createPreferenceRoutes(): InteractionRoutes {
         run: agentCommand,
         autocomplete: agentChoices,
       },
-      model: { definition: new SlashCommandBuilder().setName('model').setDescription('Set the model for this session, channel or all channels'), run: modelMenu },
+      model: {
+        definition: new SlashCommandBuilder()
+          .setName('model')
+          .setDescription('Set the model for this session, channel or all channels')
+          .addStringOption((option) => option.setName('model').setDescription('Model (default: the one in use); without options a menu opens').setAutocomplete(true))
+          .addStringOption((option) => option.setName('variant').setDescription('Thinking level, or none').setAutocomplete(true))
+          .addStringOption((option) =>
+            option
+              .setName('scope')
+              .setDescription('Where it applies (default: this session, or this channel outside a session)')
+              .addChoices({ name: 'This session', value: 'session' }, { name: 'This channel', value: 'channel' }, { name: 'All channels', value: 'global' }),
+          ),
+        run: modelMenu,
+        autocomplete: modelChoices,
+      },
       'model-variant': {
         definition: new SlashCommandBuilder().setName('model-variant').setDescription('Change the thinking level of the current model'),
         run: variantMenu,
