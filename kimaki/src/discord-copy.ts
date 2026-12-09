@@ -71,11 +71,72 @@ function hubMap(bot: Pick<Bot, 'dataDir'>): Map<string, HubIds> {
 }
 
 // The Discord thread this bot made for a hub thread (mirror.ts adoption).
-export function rememberHubThread(bot: Pick<Bot, 'dataDir'>, discordThread: string, hub: HubIds): void {
+// The hub is told at once (copy.pairs), so it never takes that thread for a second one of its own.
+export function rememberHubThread(bot: Pick<Bot, 'dataDir' | 'peerDataDirs'>, discordThread: string, hub: HubIds, { tell = true }: { tell?: boolean } = {}): void {
   const map = hubMap(bot)
   if (discordThread === hub.thread) return
+  const known = map.get(discordThread)?.thread === hub.thread
   map.set(discordThread, hub)
   fs.promises.writeFile(mapFile(bot.dataDir), JSON.stringify(Object.fromEntries(map)), { mode: 0o600 }).catch((error: Error) => logger.warn('save hub-threads.json', error))
+  if (tell && !known) fanOutToPeers(bot, 'copy.pairs', { copies: [{ copy: discordThread, thread: hub.thread }] })
+}
+
+// Fork (Vocorum item 32): which Discord thread copies which hub thread (PUT /hub/mirror/thread-copies). Without it
+// the hub's nightly import took the Discord copy of a session started in Vocorum for a thread of its own.
+export type ThreadCopy = { copy: string; thread: string }
+
+// Discord side, for `copy.pairs.read`: every pair this bot knows, the older ones learned from session markers.
+export async function knownCopies(bot: Bot): Promise<ThreadCopy[]> {
+  await learnHubThreads(bot)
+  return [...hubMap(bot)].map(([copy, hub]) => ({ copy, thread: hub.thread }))
+}
+
+// Hub side: tell the hub. A pair it refuses (a thread it does not know, a copy in another channel) is left out, not the rest.
+export async function sendCopies(bot: Pick<Bot, 'hubGateway' | 'token'>, copies: readonly ThreadCopy[]): Promise<number> {
+  if (!bot.hubGateway || copies.length === 0) return 0
+  const put = async (batch: readonly ThreadCopy[]) => {
+    const response = await fetch(`${bot.hubGateway}/hub/mirror/thread-copies`, {
+      method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ copies: batch }), signal: AbortSignal.timeout(30_000),
+    }).catch(() => null)
+    const body = (await response?.json().catch(() => null)) as { added?: unknown; message?: unknown; error?: unknown } | null
+    const said = String(body?.message ?? body?.error ?? '')
+    return { response, added: typeof body?.added === 'number' ? body.added : 0, said }
+  }
+  let added = 0
+  for (let at = 0; at < copies.length; at += 1000) {
+    const batch = copies.slice(at, at + 1000)
+    const sent = await put(batch)
+    if (sent.response?.ok) { added += sent.added; continue }
+    // A hub from before the route.
+    if (sent.response?.status === 404 && !/thread/i.test(sent.said)) {
+      logger.warn('this hub takes no thread copies yet')
+      return added
+    }
+    if (sent.response?.status !== 404 && sent.response?.status !== 409) { logger.warn(`thread copies not sent: ${sent.response?.status ?? 'no answer'} ${sent.said.slice(0, 120)}`); return added }
+    for (const pair of batch) {
+      const one = await put([pair])
+      if (one.response?.ok) added += one.added
+      else logger.warn(`thread copy ${pair.copy} of ${pair.thread} refused: ${one.response?.status ?? 'no answer'} ${one.said.slice(0, 120)}`)
+    }
+  }
+  return added
+}
+
+// Hub side, after each hello: every pair the Discord-side bot knows (the first start sends the older ones too).
+export async function syncCopies(bot: Bot): Promise<void> {
+  if (!bot.hubGateway) return
+  for (const dir of bot.peerDataDirs) {
+    const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
+    if (!token || !port) continue
+    const response = await fetch(`http://127.0.0.1:${port.trim()}/kimaki/copy.pairs.read`, {
+      method: 'POST', headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(120_000),
+    }).catch(() => null)
+    const body = response?.ok ? ((await response.json().catch(() => null)) as { data?: unknown } | null) : null
+    const copies = Array.isArray(body?.data) ? body.data.filter((p): p is ThreadCopy => !!p && typeof p === 'object' && typeof (p as ThreadCopy).copy === 'string' && typeof (p as ThreadCopy).thread === 'string') : []
+    if (copies.length === 0) continue
+    const added = await sendCopies(bot, copies)
+    logger.log(`thread copies: ${copies.length} known, ${added} new on the hub`)
+  }
 }
 
 // Discord side: may this Discord thread (or channel) show anything?
@@ -117,7 +178,7 @@ async function learnHubThreads(bot: Bot): Promise<void> {
     const peerThread = marker?.fields['threadId']
     const peerChannel = marker?.fields['channelId']
     if (marker?.dataDir && bot.peerDataDirs.includes(path.resolve(marker.dataDir)) && typeof peerThread === 'string' && peerThread !== thread) {
-      rememberHubThread(bot, thread, { thread: peerThread, channel: typeof peerChannel === 'string' ? peerChannel : null })
+      rememberHubThread(bot, thread, { thread: peerThread, channel: typeof peerChannel === 'string' ? peerChannel : null }, { tell: false })
     }
   }
 }
