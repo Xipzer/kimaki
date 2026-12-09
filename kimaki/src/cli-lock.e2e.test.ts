@@ -268,11 +268,30 @@ test('CLI help documents the supported P7 commands', async () => {
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         -b, --button <spec>             Repeatable: Label[:white|blue|green|red]
 
+      post                              Post in another thread without starting a run there; clicks and replies come back to your thread
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        --thread <id>                   Thread to post in (ID or URL)
+        -t, --text <text>               Message text
+        -b, --button <spec>             Repeatable, up to 5: Label[:white|blue|green|red]
+        -f, --file <path>               Attach a local file (repeatable)
+        --from-session <id>             Origin session or thread (default: this agent shell's session)
+
+      post-relay [state]                Show or set the post relay of this bot: on lets agents post without a run (kimaki post, send --fyi)
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+
       upload-request                    Ask for file uploads; waits up to 6 minutes. Shell timeout must be 10 minutes
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         -p, --prompt <text>             Text above the upload button
         --max-files <n>                 1 to 10 (default: 5)
+
+      secret run [...names]             Run a command with vault secrets as its environment variables; their values are masked in its output
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        --thread <id>                   Thread whose secrets to use (default: this agent shell's)
+
+      secret list                       Names of the vault secrets this thread may use
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        --thread <id>                   Thread (default: this agent shell's)
 
       panel <operation> <slot> [file]   Set, bind or clear the public Board in a registered session thread
         --data-dir <path>               Data directory (default: ~/.kimaki)
@@ -326,6 +345,7 @@ test('CLI help documents the supported P7 commands', async () => {
         --parent-session <id>           Record the parent session in session metadata
         --permission <rule>             Repeatable: tool[:pattern]:allow|deny|ask
         --notify-only                   Post a notification thread without a model turn
+        --fyi                           To a thread: post it without a run there (needs the post relay on; otherwise a normal send)
         --interrupt                     From an agent to a busy thread: stop its run now instead of waiting for it (the default for agents)
         --wait [seconds]                Wait until idle or input is needed (at most this many seconds, default 1 day), then print the session
         --send-at <when>                Schedule: UTC ISO date ending in Z, or cron expression (UTC)

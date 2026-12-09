@@ -229,7 +229,7 @@ test('KIMAKI_WHISPER_URL is the only transcriber: no cloud request, and its fail
   const reply = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('Transcription API returned 400') })
   whisper.status = 200
   expect(reply.content).toMatchInlineSnapshot(`"-# ✗ Transcription API returned 400: {"detail":"unauthorized"}"`)
-  expect(JSON.stringify(reply.components).replace(failed.id, '<voice>')).toMatchInlineSnapshot(`"[{"type":1,"components":[{"type":2,"custom_id":"voice_retry:<voice>","label":"Retry","style":2}]}]"`)
+  expect(JSON.stringify(reply.components).replace(failed.id, '<voice>')).toMatchInlineSnapshot(`"[{"type":1,"components":[{"type":2,"custom_id":"voice_retry:<voice>","label":"Retry","style":3}]}]"`)
   expect(openai.requests.length + chatgpt.requests.length).toBe(cloudRequests)
 
   // Retry handles the same voice message again; the error reply goes away.
