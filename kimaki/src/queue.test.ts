@@ -67,3 +67,20 @@ test('fork: a button click typed on the other chat is not mirrored as a message 
   const click = inputFields({ payload: { text: 'User clicked: Approve and publish', metadata: { discord, sender: { clicked: true } } }, channelId: '222', home: 'vocorum' })
   expect(click).toMatchObject({ external: true, echo: null, mirror: undefined, text: 'User clicked: Approve and publish' })
 })
+
+test('fork: the echo of a queued prompt from the other chat carries a plain copy of it, readable after the reducer returns', async () => {
+  const { emptyView, reduce } = await import('./thread-reducer.ts')
+  const { DEFAULT_PREFS } = await import('./test/replay.ts')
+  const sessionID = 'ses_root'
+  const durable = { aggregateID: sessionID, seq: 1, version: 1 as const }
+  const discord = { userId: '111', username: 'xipz', messageId: '1578000000000000001', threadId: '222', threadName: 't', attachments: [], home: 'vocorum' }
+  const view = emptyView({ sessionId: sessionID, channelId: '222', directory: '/project', isNew: false, coordinator: false, home: 'discord' })
+  const item = { id: 'msg_q', sessionID, time: { created: 1_000 }, type: 'user', delivery: 'queue', payload: { text: 'typed on the other chat', metadata: { discord } } }
+  const queued = reduce({ view, prefs: DEFAULT_PREFS, event: { id: 'e1', created: 1_000, durable, type: 'session.inbox.enqueued', data: { sessionID, inboxID: 'msg_q', item } } as never })
+  const delivered = reduce({ view: queued.view, prefs: DEFAULT_PREFS, event: { id: 'e2', created: 2_000, durable, type: 'session.inbox.delivered', data: { sessionID, inboxID: 'msg_q' } } as never })
+  const echo = delivered.effects.find((effect: any) => effect.type === 'send' && effect.mirror) as any
+  // Read later, as the effects runner does: a revoked draft would throw here.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(echo.mirror.messageId).toBe('1578000000000000001')
+  expect(echo.mirror.files).toEqual([])
+})
