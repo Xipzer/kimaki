@@ -40,7 +40,7 @@ export async function sample(before: Times | null): Promise<{ times: Times; body
     body: {
       cpu,
       mem: { used: os.totalmem() - os.freemem(), total: os.totalmem() },
-      ...(disk && { disk: { used: (disk.blocks - disk.bfree) * disk.bsize, total: disk.blocks * disk.bsize } }),
+      disk: disk ? { used: (disk.blocks - disk.bfree) * disk.bsize, total: disk.blocks * disk.bsize } : { used: 0, total: 0 },
     },
   }
 }
@@ -95,8 +95,12 @@ export function createMachineStatus({ maxSamplingMs = MAX_SAMPLING_MS }: { maxSa
         if (Date.now() > until) return stopSampling()
         const { times, body } = await sample(last)
         last = times
-        const failed = await put('/hub/machines/stats', body)
-        if (failed !== null) logger.warn(`machine numbers not taken: ${failed}`)
+        const response = await fetch(`${hub}/hub/machines/stats`, { method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => null)
+        if (!response?.ok) return void logger.warn(`machine numbers not taken: ${response?.status ?? 'no answer'}`)
+        // The hub's answer says whether anyone still watches: on, the guard moves on; off (a stop missed), it stops.
+        const answer = (await response.json().catch(() => null)) as { every_s?: unknown } | null
+        if (answer && answer.every_s === 0) stopSampling()
+        else if (answer && typeof answer.every_s === 'number' && answer.every_s > 0) until = Date.now() + maxSamplingMs
       }
       const onRaw = (packet: { t?: string; d?: unknown }) => {
         const d = packet.d && typeof packet.d === 'object' ? (packet.d as Record<string, unknown>) : null

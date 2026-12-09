@@ -21,12 +21,13 @@ test('sampled only while the hub asks; the log tail is both bots\' logs by time,
   ].join('\n'))
   fs.writeFileSync(path.join(peer, 'kimaki.log'), '2026-12-09T10:00:03.000Z INFO  [MAIN] discord side\n')
   const taken: Array<{ url: string; body: any }> = []
+  let answer = '{"every_s":10}'
   const server = http.createServer((req, res) => {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
       taken.push({ url: `${req.method} ${req.url}`, body: JSON.parse(body) })
-      res.writeHead(200).end('{}')
+      res.writeHead(200).end(req.url === '/hub/machines/stats' ? answer : '{}')
     })
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -48,6 +49,13 @@ test('sampled only while the hub asks; the log tail is both bots\' logs by time,
     const count = taken.length
     await wait(1_500)
     expect(taken.length).toBe(count)
+    // A stop the bot missed: the hub's answer says nobody watches, and it stops by itself.
+    discord.emit('raw', { t: 'MACHINE_STATS', d: { every_s: 1 } })
+    answer = '{"every_s":0}'
+    await wait(1_300)
+    const after = taken.length
+    await wait(1_500)
+    expect(taken.length).toBe(after)
 
     discord.emit('raw', { t: 'MACHINE_LOG', d: { request: 'r1', lines: 3 } })
     await wait(300)
