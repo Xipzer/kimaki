@@ -375,7 +375,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(bot.features.jobs.start(bot))
   cleanup.defer(bot.features.queueMerge.start(bot))
   cleanup.defer(bot.features.siteRelay.start(bot))
-  cleanup.defer(bot.features.terminal.start(bot))
+  cleanup.defer(bot.features.terminal.start(bot, { onSwitch: () => bot.features.queues.rehello() }))
   cleanup.defer(bot.features.machineStatus.start(bot))
   const stopRoutines = watchPeerRoutines(bot)
   cleanup.defer(stopRoutines)
