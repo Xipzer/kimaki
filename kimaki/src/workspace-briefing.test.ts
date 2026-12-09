@@ -72,3 +72,21 @@ test('a GIF is carried as it is (it keeps moving), not made into a still', async
   const b = await read(dir, 'gif.json', { title: 'G', sections: [{ title: 'S', items: [{ id: 'g', title: 'Moving', pictures: [{ path: 'shots/moving.gif', caption: 'Live' }] }] }] })
   expect((b as Exclude<typeof b, Error | null>).sections[0]!.items[0]!.pictures).toEqual([{ src: `data:image/gif;base64,${gif.toString('base64')}`, caption: 'Live' }])
 })
+
+test('a picture too large is made smaller at the largest side that fits: 2400, then 2000, then 1600', async () => {
+  const dir = folder()
+  const bin = path.join(dir, 'bin')
+  fs.mkdirSync(bin)
+  // A stand-in ImageMagick: too large at 2400, small enough at 2000; it notes each size asked.
+  fs.writeFileSync(path.join(bin, 'convert'), `#!/bin/sh\nfor a in "$@"; do last="$a"; case "$a" in *x*'>') size="$a";; esac; done\necho "$size" >> "${dir}/asked"\nif [ "$size" = "2400x2400>" ]; then head -c 7000000 /dev/zero > "$last"; else printf 'small-jpeg' > "$last"; fi\n`, { mode: 0o755 })
+  fs.writeFileSync(path.join(dir, 'shots', 'huge.png'), Buffer.alloc(7 * 1024 * 1024, 1))
+  const before = process.env['PATH']
+  process.env['PATH'] = `${bin}:/usr/bin:/bin`
+  try {
+    const b = await read(dir, 'huge.json', { title: 'H', sections: [{ title: 'S', items: [{ id: 'h', title: 'Huge', pictures: [{ path: 'shots/huge.png' }] }] }] })
+    expect((b as Exclude<typeof b, Error | null>).sections[0]!.items[0]!.pictures).toEqual([{ src: `data:image/jpeg;base64,${Buffer.from('small-jpeg').toString('base64')}` }])
+    expect(fs.readFileSync(path.join(dir, 'asked'), 'utf8').trim().split('\n')).toEqual(['2400x2400>', '2000x2000>'])
+  } finally {
+    process.env['PATH'] = before
+  }
+})
