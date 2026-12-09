@@ -20,6 +20,7 @@ import { createLogger } from './logger.ts'
 import { cancelQueuedPrompt } from './prompt.ts'
 import { discordMessageId, queuedItems, type PendingInput } from './queue.ts'
 import { oc } from './bot.ts'
+import { syncCopies } from './discord-copy.ts'
 
 const logger = createLogger('QUEUES')
 
@@ -184,6 +185,8 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
       if (response && response.status !== 404) logger.warn(`hub hello: ${response.status}`)
       return
     }
+    // Fork (discord-copy.ts, item 32): the Discord copies of this machine's hub threads.
+    void syncCopies(bot!)
     await readSleeps()
     sent.clear()
     const state = bot!.store.getState()
