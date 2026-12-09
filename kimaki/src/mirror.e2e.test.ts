@@ -312,7 +312,7 @@ test('fork: a Workspace item reaches the hub through the bot that is on it, and 
   }
 }, 90_000)
 
-test('fork: a Briefing goes to the hub as briefing (as a page on an older hub), and Discord answers it with selects or the stepper', async () => {
+test('fork: a Briefing goes to the hub as briefing (an older hub or none: ask in the chat), and Discord answers it with selects or the stepper', async () => {
   const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
   const taken: Array<{ kind: unknown; type: unknown; body: string }> = []
   let version = 0
@@ -368,14 +368,18 @@ test('fork: a Briefing goes to the hub as briefing (as a page on an older hub), 
     await user.clickButton({ messageId: posted.id, customId: 'brief:send:needs-you' })
     await waitFor({ label: 'the answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered)') ? true : null) })
 
-    // An older hub refuses the kind: the same Briefing goes as the page that draws it.
+    // An older hub refuses the kind: the agent is told to ask in the chat, and nothing changes anywhere.
     old = true
+    const calls = taken.length
     fs.writeFileSync(file, JSON.stringify(brief('Which side panels do you keep open?')))
-    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', title: 'Needs you' })).toMatchObject({ id: 'needs-you', v: 2 })
-    expect(taken.slice(-2).map((call) => call.kind)).toEqual(['briefing', 'html'])
-    expect(taken.at(-1)!.body).toContain('data-vk-briefing')
-    await waitFor({ label: 'the message edited', check: async () => ((await shown())[0]?.content.includes('keep open') ? true : null) })
-    expect(await shown()).toHaveLength(1)
+    expect(String(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', title: 'Needs you' }))).toContain('This Vocorum hub has no Briefing yet: ask in the chat')
+    expect(taken.slice(calls).map((call) => call.kind)).toEqual(['briefing'])
+    expect((await shown())[0]?.content).not.toContain('keep open')
+
+    // A session with no hub at all (no peer on one): the same, for a thread with no Workspace.
+    peers.splice(0, peers.length)
+    expect(String(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json' }))).toContain('This thread has no Vocorum Workspace: ask in the chat')
+    peers.splice(0, peers.length, peer)
 
     // Five asks, one only written: one Answer here button, stepped through in a message only the person sees.
     old = false

@@ -20,7 +20,7 @@ test('with no category stored, a project add without --machine-name goes in the 
     { channel_id: '12', directory: '/b', channel_type: 'text', guild_id: guildId },
   ])
   const channels: Array<Record<string, unknown>> = [
-    { id: '1', type: ChannelType.GuildCategory, name: 'Kimaki Portable PC' },
+    { id: '1', type: ChannelType.GuildCategory, name: 'Kimaki Laptop' },
     { id: '2', type: ChannelType.GuildCategory, name: 'Other' },
     { id: '11', type: ChannelType.GuildText, name: 'a', parent_id: '1' },
     { id: '12', type: ChannelType.GuildText, name: 'b', parent_id: '1' },
@@ -34,7 +34,7 @@ test('with no category stored, a project add without --machine-name goes in the 
       return { id: String(20 + created.length), name: body['name'] }
     },
   } }
-  const added = await addProjectChannel({ api: api as never, db, guildId, directory: '/grit', machine: 'Printer' })
+  const added = await addProjectChannel({ api: api as never, db, guildId, directory: '/grit', machine: 'Desk' })
   expect(added).toMatchObject({ created: true })
   expect(created).toEqual([{ name: 'grit', type: ChannelType.GuildText, parent_id: '1' }])
   expect(await db.query.guild_categories.findFirst({ where: { guild_id: guildId } })).toMatchObject({ category_id: '1' })
