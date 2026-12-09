@@ -1,0 +1,314 @@
+// Fork (idea 26): a live job card. A script beside a long job reports its progress with no model turn:
+//
+//   kimaki job set --id dl --label 'Qwen4 downloads' --value 33.2 --max 304.5 --unit GB   (every 15-30 s)
+//        ─▶ this bot: one card message in the session's thread, edited in place (at most every 10 s)
+//        ─▶ the other chat's bot (mirrored): the same card in its thread
+//        ─▶ on a hub: PUT /hub/jobs/<thread>/<id>, typed data for Vocorum's own card
+//   no update for stale_after_s (120) ─▶ the card says "stalled, last update 14:02" (code, not an agent)
+//   kimaki job done --id dl [--failed 'why'] [--wake] ─▶ final text; --wake prompts the session once
+//
+// Cards survive a restart (<dataDir>/jobs.json): the same message goes on being edited.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { MessageFlags } from 'discord.js'
+
+import { fetchConversation, oc, type Bot } from './bot.ts'
+import { copyAllowed } from './discord-copy.ts'
+import { ConfigError } from './errors.ts'
+import { createLogger } from './logger.ts'
+import { fanOutToPeers } from './mirror.ts'
+import { send } from './prompt.ts'
+
+const logger = createLogger('JOBS')
+
+export const JOB_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
+const EDIT_EVERY_MS = 10_000
+const DEFAULT_STALE_S = 120
+const KEEP_ENDED_MS = 24 * 3_600_000
+const BAR_CELLS = 10
+
+export type JobState = 'running' | 'stalled' | 'done' | 'failed'
+export type Job = {
+  id: string
+  sessionId: string
+  label: string
+  value: number | null
+  max: number | null
+  unit: string | null
+  detail: string | null
+  state: JobState
+  reason: string | null
+  startedAt: number
+  updatedAt: number
+  endedAt: number | null
+  staleAfterS: number
+  // This bot's copy of the card.
+  threadId: string
+  messageId: string | null
+}
+
+export type JobInput = {
+  id: string
+  sessionId: string
+  label?: string
+  value?: number
+  max?: number
+  unit?: string
+  detail?: string
+  staleAfterS?: number
+  mirrored?: boolean
+}
+
+const number = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(Math.abs(n) < 10 ? 2 : 1).replace(/\.?0+$/, ''))
+
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+}
+
+export function progressLine(job: Pick<Job, 'value' | 'max' | 'unit'>): string {
+  const unit = job.unit ? ` ${job.unit}` : ''
+  if (job.value === null) return ''
+  if (job.max === null || job.max <= 0) return `${number(job.value)}${unit}`
+  const ratio = Math.min(1, Math.max(0, job.value / job.max))
+  const filled = Math.round(ratio * BAR_CELLS)
+  return `${number(job.value)} of ${number(job.max)}${unit} · ${Math.floor(ratio * 100)}% ${'▰'.repeat(filled)}${'▱'.repeat(BAR_CELLS - filled)}`
+}
+
+// The card as text: what Discord shows, and the fallback under Vocorum's own card.
+export function cardText(job: Job): string {
+  const parts = [`**${job.label}**`, progressLine(job), job.detail ?? ''].filter(Boolean)
+  const stamp = Math.round(job.updatedAt / 1000)
+  if (job.state === 'running') return `${parts.join(' · ')} · updated <t:${stamp}:R>`
+  if (job.state === 'stalled') return `⚠ ${parts.join(' · ')} · stalled, last update <t:${stamp}:t> (<t:${stamp}:R>)`
+  const took = duration((job.endedAt ?? job.updatedAt) - job.startedAt)
+  if (job.state === 'done') return `✓ ${parts.join(' · ')} · done in ${took}`
+  return `✗ ${parts.join(' · ')} · failed after ${took}${job.reason ? `: ${job.reason}` : ''}`
+}
+
+// The typed data a hub gets for its own card (shape agreed with the Vocorum card's lane).
+export function hubBody(job: Job, machine: string | null) {
+  return {
+    id: job.id, thread: job.threadId, message_id: job.messageId, machine,
+    label: job.label, value: job.value, max: job.max, unit: job.unit, detail: job.detail,
+    state: job.state, reason: job.reason,
+    started_at: new Date(job.startedAt).toISOString(), updated_at: new Date(job.updatedAt).toISOString(),
+    ended_at: job.endedAt ? new Date(job.endedAt).toISOString() : null, stale_after_s: job.staleAfterS,
+  }
+}
+
+type Card = { job: Job; lastEditAt: number; editTimer: ReturnType<typeof setTimeout> | null; staleTimer: ReturnType<typeof setTimeout> | null; writing: Promise<void>; shown: string | null }
+
+// Tests shorten both: KIMAKI_JOB_EDIT_EVERY_MS, KIMAKI_JOB_MIN_STALE_S.
+const envNumber = (name: string, fallback: number) => (/^\d+(\.\d+)?$/.test(process.env[name] ?? '') ? Number(process.env[name]) : fallback)
+
+export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS', EDIT_EVERY_MS), minStaleS = envNumber('KIMAKI_JOB_MIN_STALE_S', 30), now = Date.now }: { editEveryMs?: number; minStaleS?: number; now?: () => number } = {}) {
+  const cards = new Map<string, Card>()
+  let bot: Bot | null = null
+  let hubRefused = false
+  const key = (sessionId: string, id: string) => `${sessionId}:${id}`
+  const file = () => path.join(bot!.dataDir, 'jobs.json')
+
+  function save() {
+    if (!bot) return
+    const kept = [...cards.values()].map((card) => card.job).filter((job) => job.endedAt === null || now() - job.endedAt < KEEP_ENDED_MS)
+    fs.promises.writeFile(file(), `${JSON.stringify(kept)}\n`, { mode: 0o600 }).catch((error: Error) => logger.warn('save jobs.json', error))
+  }
+
+  async function write(card: Card): Promise<void> {
+    const b = bot
+    if (!b) return
+    const { job } = card
+    const content = cardText(job)
+    if (content === card.shown) return
+    // Fork (discord-copy.ts): with the Discord copy off the card lives on the hub only.
+    if (!copyAllowed(b, job.threadId)) return
+    const thread = await fetchConversation(b, job.threadId)
+    if (thread instanceof Error) return void logger.warn(`job ${job.id}: thread ${job.threadId}`, thread)
+    card.lastEditAt = now()
+    if (job.messageId) {
+      const edited = await thread.messages.edit(job.messageId, { content, allowedMentions: { parse: [] } }).catch((error: Error) => error)
+      if (!(edited instanceof Error)) card.shown = content
+      // The card was deleted: the next update posts a new one.
+      else if ('code' in edited && edited.code === 10008) job.messageId = null
+      else return void logger.warn(`job ${job.id}: edit failed`, edited)
+      if (job.messageId) return void publish(job)
+    }
+    const posted = await thread.send({ content, allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications }).catch((error: Error) => error)
+    if (posted instanceof Error) return void logger.warn(`job ${job.id}: post failed`, posted)
+    job.messageId = posted.id
+    card.shown = content
+    save()
+    publish(job)
+  }
+
+  // On a hub: the typed data for Vocorum's card. A hub without the route answers 404: said once.
+  function publish(job: Job) {
+    const b = bot
+    if (!b?.hubGateway || hubRefused) return
+    void fetch(`${b.hubGateway}/hub/jobs/${job.threadId}/${job.id}`, {
+      method: 'PUT', headers: { authorization: `Bot ${b.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(hubBody(job, b.home)), signal: AbortSignal.timeout(10_000),
+    }).then((response) => {
+      if (response.ok || hubRefused) return
+      if (response.status === 404 || response.status === 405) hubRefused = true
+      logger.warn(`the hub did not take job ${job.id} (HTTP ${response.status})${hubRefused ? '; not sent again until a restart' : ''}`)
+    }, () => undefined)
+  }
+
+  function render(card: Card, { atOnce = false }: { atOnce?: boolean } = {}) {
+    if (card.editTimer) {
+      if (!atOnce) return
+      clearTimeout(card.editTimer)
+      card.editTimer = null
+    }
+    const wait = atOnce ? 0 : Math.max(0, card.lastEditAt + editEveryMs - now())
+    const run = () => {
+      card.editTimer = null
+      card.writing = card.writing.then(() => write(card)).catch((error: Error) => logger.warn(`job ${card.job.id}`, error))
+    }
+    if (wait === 0) run()
+    else card.editTimer = setTimeout(run, wait)
+  }
+
+  function arm(card: Card) {
+    if (card.staleTimer) clearTimeout(card.staleTimer)
+    card.staleTimer = null
+    const { job } = card
+    if (job.state !== 'running') return
+    const left = job.updatedAt + job.staleAfterS * 1000 - now()
+    const stall = () => {
+      card.staleTimer = null
+      if (job.state !== 'running') return
+      job.state = 'stalled'
+      logger.log(`job ${job.id} in thread ${job.threadId}: no update for ${job.staleAfterS}s, shown as stalled`)
+      save()
+      render(card, { atOnce: true })
+    }
+    if (left <= 0) stall()
+    else card.staleTimer = setTimeout(stall, left)
+  }
+
+  function threadOf(b: Bot, sessionId: string): string | undefined {
+    return b.store.getState().sessionThreads[sessionId]
+  }
+
+  return {
+    start(b: Bot): () => void {
+      bot = b
+      try {
+        for (const job of JSON.parse(fs.readFileSync(file(), 'utf8')) as Job[]) {
+          const card: Card = { job, lastEditAt: 0, editTimer: null, staleTimer: null, writing: Promise.resolve(), shown: null }
+          cards.set(key(job.sessionId, job.id), card)
+          arm(card)
+        }
+      } catch {
+        // No cards yet.
+      }
+      return () => {
+        for (const card of cards.values()) {
+          if (card.editTimer) clearTimeout(card.editTimer)
+          if (card.staleTimer) clearTimeout(card.staleTimer)
+        }
+        bot = null
+      }
+    },
+
+    set(b: Bot, input: JobInput): ConfigError | { id: string; state: JobState; threadId: string } {
+      if (!JOB_ID.test(input.id)) return new ConfigError({ reason: 'A job id is 1 to 32 of a-z, 0-9 and -' })
+      const threadId = threadOf(b, input.sessionId)
+      if (!threadId) return new ConfigError({ reason: 'No thread for this session here' })
+      const k = key(input.sessionId, input.id)
+      let card = cards.get(k)
+      const fresh = !card || card.job.endedAt !== null
+      if (fresh) {
+        if (!input.label?.trim()) return new ConfigError({ reason: 'The first kimaki job set of a job needs --label' })
+        const job: Job = {
+          id: input.id, sessionId: input.sessionId, label: input.label.trim().slice(0, 80), value: null, max: null, unit: null, detail: null,
+          state: 'running', reason: null, startedAt: now(), updatedAt: now(), endedAt: null, staleAfterS: DEFAULT_STALE_S, threadId, messageId: null,
+        }
+        card = { job, lastEditAt: 0, editTimer: null, staleTimer: null, writing: Promise.resolve(), shown: null }
+        cards.set(k, card)
+      }
+      const { job } = card!
+      if (input.label?.trim()) job.label = input.label.trim().slice(0, 80)
+      if (input.value !== undefined) job.value = input.value
+      if (input.max !== undefined) job.max = input.max
+      if (input.unit !== undefined) job.unit = input.unit.trim().slice(0, 12) || null
+      if (input.detail !== undefined) job.detail = input.detail.replace(/\s+/g, ' ').trim().slice(0, 120) || null
+      if (input.staleAfterS !== undefined) job.staleAfterS = Math.min(3600, Math.max(minStaleS, input.staleAfterS))
+      job.updatedAt = now()
+      job.state = 'running'
+      job.threadId = threadId
+      arm(card!)
+      save()
+      render(card!, { atOnce: fresh })
+      if (!input.mirrored) fanOutToPeers(b, 'job.set', { ...input, mirrored: true })
+      return { id: job.id, state: job.state, threadId }
+    },
+
+    async done(b: Bot, input: { id: string; sessionId: string; failed?: string; wake?: boolean; mirrored?: boolean }): Promise<ConfigError | { id: string; state: JobState }> {
+      const card = cards.get(key(input.sessionId, input.id))
+      if (!card || card.job.endedAt !== null) return input.mirrored ? { id: input.id, state: 'done' } : new ConfigError({ reason: `No running job "${input.id}" in this thread` })
+      const { job } = card
+      job.state = input.failed !== undefined ? 'failed' : 'done'
+      job.reason = input.failed?.replace(/\s+/g, ' ').trim().slice(0, 200) || null
+      job.endedAt = now()
+      if (job.state === 'done' && job.max !== null && (job.value === null || job.value < job.max)) job.value = job.max
+      arm(card)
+      save()
+      render(card, { atOnce: true })
+      if (input.mirrored) return { id: job.id, state: job.state }
+      fanOutToPeers(b, 'job.done', { ...input, wake: false, mirrored: true })
+      logger.log(`job ${job.id} in thread ${job.threadId} ${job.state}${input.wake ? ', waking the session' : ''}`)
+      if (input.wake) {
+        const line = job.state === 'done' ? `finished in ${duration(job.endedAt - job.startedAt)}` : `failed after ${duration(job.endedAt - job.startedAt)}${job.reason ? `: ${job.reason}` : ''}`
+        // Waits for a running turn instead of stopping it.
+        const woken = await send(b, { threadId: job.threadId, prompt: `Your job "${job.label}" (${job.id}) ${line}. Carry on from there.\nqueue` }, { username: 'job' })
+        if (woken instanceof Error) logger.warn(`job ${job.id}: wake failed`, woken)
+      }
+      return { id: job.id, state: job.state }
+    },
+
+    list(sessionId?: string): Job[] {
+      return [...cards.values()].map((card) => card.job).filter((job) => !sessionId || job.sessionId === sessionId)
+    },
+
+    // Tests: everything written so far.
+    async settled(): Promise<void> {
+      await Promise.all([...cards.values()].map((card) => card.writing))
+    },
+  }
+}
+
+export type Jobs = ReturnType<typeof createJobs>
+
+export const JOB_INSTRUCTION_KEY = 'kimaki-jobs'
+export const JOB_INSTRUCTIONS = [
+  'Live job card: for a job that will run longer than about 2 minutes and has a number to report (a download, a copy, a',
+  'training run, a test count), show its progress without a model turn, so the person never has to ask for status. Beside',
+  "the job, run a small loop (every 15 to 30 s) that calls `kimaki job set --id <name> --label '<what>' --value <n> --max <n>",
+  "--unit <unit> [--detail '<text>']`: the first call posts one card in this thread, later calls with the same id update it",
+  "in place. End it with `kimaki job done --id <name>` (or `--failed '<why>'`); add `--wake` to be prompted when it ends.",
+].join('\n')
+
+// Every session learns the card once (per process: one read, and a write only when the text is new).
+const told = new WeakMap<object, Set<string>>()
+export async function syncJobInstructions(bot: Bot, sessionId: string): Promise<void> {
+  const seen = told.get(bot) ?? new Set<string>()
+  told.set(bot, seen)
+  if (seen.has(sessionId)) return
+  seen.add(sessionId)
+  const listed = await oc(bot, 'instructions.entry.list', (client) => client.session.instructions.entry.list({ sessionID: sessionId }))
+  if (listed instanceof Error) return void seen.delete(sessionId)
+  // Already told: in its own entry, or with the session's first instructions (sessions.ts).
+  if (listed.some((entry) => typeof entry.value === 'string' && entry.value.includes(JOB_INSTRUCTIONS))) return
+  const put = await oc(bot, 'instructions.entry.put', (client) => client.session.instructions.entry.put({ sessionID: sessionId, key: JOB_INSTRUCTION_KEY, value: JOB_INSTRUCTIONS }))
+  if (put instanceof Error) {
+    seen.delete(sessionId)
+    logger.warn(`job instructions of ${sessionId}`, put)
+  }
+}

@@ -35,6 +35,7 @@ import { boardInput, chooseInput } from './workspace-board.ts'
 import { claimPost, post, relayOn, setRelay } from './post-relay.ts'
 import { secretNames, SECRET_NAME, useSecrets } from './secrets.ts'
 import { applyCopySettings, parseCopySettings, readCopySettings } from './discord-copy.ts'
+import { JOB_ID } from './jobs.ts'
 import { rememberSecret } from './secret-mask.ts'
 import { itemInput } from './workspace-items.ts'
 
@@ -554,6 +555,49 @@ export const lockRoutes = {
   'copy.read': route({
     input: z.object({}).passthrough(),
     run: async (bot) => readCopySettings(bot),
+  }),
+  // Fork (idea 26, jobs.ts): a live job card, updated by a script with no model turn.
+  'job.set': route({
+    input: z.object({
+      id: z.string().regex(JOB_ID, { error: 'A job id is 1 to 32 of a-z, 0-9 and -' }),
+      ...sessionTarget,
+      label: z.string().max(200).optional(),
+      value: z.number({ error: '--value must be a number' }).finite().optional(),
+      max: z.number({ error: '--max must be a number' }).finite().optional(),
+      unit: z.string().max(40).optional(),
+      detail: z.string().max(500).optional(),
+      staleAfterS: z.number().finite().optional(),
+      mirrored: z.boolean().optional(),
+    }, { error: 'Expected a job object' }),
+    run: async (bot, { threadId, sessionId: given, ...input }) => {
+      const sessionId = sessionOf(bot, { sessionId: given, threadId })
+      if (sessionId instanceof Error) return input.mirrored ? { id: input.id, state: 'running' as const, threadId: '' } : sessionId
+      const result = bot.features.jobs.set(bot, { ...input, sessionId })
+      // The other chat may not show this session: nothing to mirror there.
+      return result instanceof Error && input.mirrored ? { id: input.id, state: 'running' as const, threadId: '' } : result
+    },
+  }),
+  'job.done': route({
+    input: z.object({
+      id: z.string().regex(JOB_ID, { error: 'A job id is 1 to 32 of a-z, 0-9 and -' }),
+      ...sessionTarget,
+      failed: z.string().max(500).optional(),
+      wake: z.boolean().optional(),
+      mirrored: z.boolean().optional(),
+    }, { error: 'Expected a job object' }),
+    run: async (bot, { threadId, sessionId: given, ...input }) => {
+      const sessionId = sessionOf(bot, { sessionId: given, threadId })
+      if (sessionId instanceof Error) return input.mirrored ? { id: input.id, state: 'done' as const } : sessionId
+      return bot.features.jobs.done(bot, { ...input, sessionId })
+    },
+  }),
+  'job.list': route({
+    input: z.object({ ...sessionTarget }),
+    run: async (bot, { threadId, sessionId: given }) => {
+      const sessionId = given || threadId ? sessionOf(bot, { sessionId: given, threadId }) : undefined
+      if (sessionId instanceof Error) return sessionId
+      return { jobs: bot.features.jobs.list(sessionId).map(({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread }) => ({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread })) }
+    },
   }),
   // Both copies of a post take one choice (post-relay.ts claim).
   'post.claim': route({

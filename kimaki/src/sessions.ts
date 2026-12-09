@@ -45,6 +45,7 @@ import { disabledSkillRules } from './builtin-skills.ts'
 import { recordPromptLinks } from './session-links.ts'
 import { baseInstructions, INSTRUCTION_KEY, type ScheduledRun } from './system-prompt.ts'
 import { createWorktree, isLinkedWorktree, resolveWorkingDirectory } from './worktrees.ts'
+import { JOB_INSTRUCTIONS } from './jobs.ts'
 
 const logger = createLogger('SESSIONS')
 
@@ -253,7 +254,8 @@ async function putInstructions(
     disabled: bot.disabledPrompt,
   })
   const put = await oc(bot, 'instructions.entry.put', (client) =>
-    client.session.instructions.entry.put({ sessionID: sessionId, key: INSTRUCTION_KEY, value }),
+    // Fork (jobs.ts): a new session learns the live job card with its first instructions.
+    client.session.instructions.entry.put({ sessionID: sessionId, key: INSTRUCTION_KEY, value: `${value}\n\n${JOB_INSTRUCTIONS}` }),
   )
   if (put instanceof Error) return put
 }
