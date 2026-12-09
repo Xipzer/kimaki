@@ -29,8 +29,8 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
-import { decisionsPage } from './decisions.ts'
-import { decisionsMessage, decisionsTurn, forgetDecisions, postedDecisions, readQuestionnaire } from './workspace-decisions.ts'
+import { briefingPage } from './briefing.ts'
+import { briefingMessage, briefingTurn, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -42,7 +42,7 @@ export const itemInput = z
     sessionId: sessionId.optional(),
     threadId: z.string().regex(/^\d{1,20}$/).optional(),
     callerSessionId: sessionId.optional(),
-    kind: z.enum(['html', 'doc', 'decisions']).optional(),
+    kind: z.enum(['html', 'doc', 'briefing']).optional(),
     title: z.string().min(1).optional(),
     file: z.string().min(1).optional(),
     show: z.boolean().optional(),
@@ -77,12 +77,19 @@ const SCAN_OVERLAP = 4096
 
 const refuse = (reason: string) => new ConfigError({ reason })
 
-// A .json item that is a questionnaire (or was said to be one), read for the hub (`inline` pictures) or for
-// Discord's copy (`count`): null when it is a plain document.
+// A .json item that is a Briefing (or was said to be one), read for the hub (`inline` pictures) or for Discord's
+// copy (`count`): null when it is a plain document. A picture it names is an image file in the session or temp
+// folder, or anywhere in the home folder (the skill names them there, often by "~/..."); never a hidden one.
 function questionnaire(t: { directory: string }, input: ItemInput, file: { absolute: string; type: string }, pictures: 'inline' | 'count') {
   if (input.kind === 'doc') return Promise.resolve(null)
-  if (file.type !== 'application/json') return Promise.resolve(input.kind === 'decisions' ? refuse('A questionnaire is a .json file.') : null)
-  return readQuestionnaire({ absolute: file.absolute, said: input.kind === 'decisions', pictures, resolve: (name) => resolveItemFile({ directory: t.directory, file: name }) })
+  if (file.type !== 'application/json') return Promise.resolve(input.kind === 'briefing' ? refuse('A Briefing is a .json file.') : null)
+  const resolve = async (name: string) => {
+    const expanded = name === '~' || name.startsWith('~/') ? path.join(os.homedir(), name.slice(1)) : name
+    if (!/\.(png|jpe?g|gif|webp)$/i.test(expanded)) return refuse('a picture is a PNG, JPEG, GIF or WebP file.')
+    const here = await resolveItemFile({ directory: t.directory, file: expanded })
+    return here instanceof Error ? resolveItemFile({ directory: os.homedir(), file: expanded }).then((home) => (home instanceof Error ? here : home)) : here
+  }
+  return readBriefing({ absolute: file.absolute, said: input.kind === 'briefing', pictures, resolve })
 }
 
 // The file an agent named: a regular file whose real place is inside the session's folder or the
@@ -235,8 +242,8 @@ async function press(bot: Bot, interaction: ButtonInteraction) {
   await interaction.deferUpdate().catch(() => undefined)
   const user = fields['user'] && typeof fields['user'] === 'object' ? (fields['user'] as Record<string, unknown>) : {}
   const data = fields['data'] === null || fields['data'] === undefined ? '' : ` ${JSON.stringify(fields['data'])}`
-  // A questionnaire's Send (workspace-decisions.ts): the person's answers, then the same as data.
-  const answers = name === 'decisions' ? decisionsTurn(fields['data']) : null
+  // A Briefing's Send (workspace-briefing.ts): the person's lines, then the answers as the skill's pages give them.
+  const answers = name === 'briefing' ? briefingTurn(item, fields['data']) : null
   const result = await send(
     bot,
     { threadId: interaction.channelId, prompt: answers ?? `Workspace ${item}: ${name}${data}`, ...(typeof user['id'] === 'string' && { user: [user['id']] }) },
@@ -339,13 +346,13 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     if (file instanceof Error) return file
     const form = await questionnaire(t, input, file, 'inline')
     if (form instanceof Error) return form
-    const kind = form ? 'decisions' : file.type === 'text/html' ? 'html' : 'doc'
+    const kind = form ? 'briefing' : file.type === 'text/html' ? 'html' : 'doc'
     if (input.kind && input.kind !== kind) return refuse(kind === 'html' ? 'An .html file is a page: publish it as kind html.' : 'Kind html needs one self-contained .html file.')
     if (input.title && maskSecrets(input.title) !== input.title) return refuse('The title holds what looks like a secret. Change it and publish again.')
     const inspected = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
     // Refused whole, never masked: a page must not silently differ from what was written.
     if (inspected.secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
-    // A questionnaire is sent as read, pictures and all: a changed picture is a new version too.
+    // A Briefing is sent as read, pictures and all: a changed picture is a new version too.
     const body = form ? JSON.stringify(form) : null
     const digest = body ? crypto.createHash('sha256').update(body).digest('hex') : inspected.digest
     const before = remembered(bot).get(key)
@@ -371,11 +378,11 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       }).catch((error: Error) => error)
     // Read from disk as it is sent: an item has no size limit.
     let response = await put(kind, body ? 'application/json' : file.type, body ?? (await fs.openAsBlob(file.absolute)))
-    // A hub from before Decisions takes no such kind: the same page, drawn here.
+    // A hub from before Briefings takes no such kind: the same page, drawn here.
     if (form && !(response instanceof Error) && response.status === 400) {
       const said: unknown = await response.clone().json().catch(() => null)
       const words = said && typeof said === 'object' ? String((said as Record<string, unknown>)['error'] ?? (said as Record<string, unknown>)['message'] ?? '') : ''
-      if (/x-ws-kind/i.test(words)) response = await put('html', 'text/html', decisionsPage(form, input.title ?? form.title ?? input.id))
+      if (/x-ws-kind/i.test(words)) response = await put('html', 'text/html', briefingPage(form, input.title ?? form.title))
     }
     const published = await answer(response)
     if (published instanceof Error) return published
@@ -425,7 +432,7 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       if (input.op === 'close') {
         if (before) await thread.messages.delete(before.message).catch((error: unknown) => (gone(error) ? null : Promise.reject(error)))
         if (all.delete(key)) keepPosted(bot)
-        forgetDecisions(bot.dataDir, key)
+        forgetBriefing(bot.dataDir, key)
         return { id: input.id, closed: true }
       }
       if (input.op === 'site') {
@@ -451,20 +458,20 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
       if (before && before.digest === digest && before.title === title) return { id: input.id, v: before.v, unchanged: true }
       const v = input.v ?? (before?.v ?? 0) + 1
-      // A questionnaire: its text, with selects or a stepper to answer it here.
+      // A Briefing: its text, with selects or a stepper to answer it here.
       const form = await questionnaire(t, input, file, 'count')
       if (form instanceof Error) return form
       if (form) {
-        const body = { ...decisionsMessage({ item: input.id, title: title ?? form.title ?? input.id, v, form }), allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const }
+        const body = { ...briefingMessage({ item: input.id, title: title ?? form.title, v, form }), allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const }
         const edited = before ? await thread.messages.edit(before.message, { ...body, attachments: [] }).catch((error: unknown) => (gone(error) ? null : Promise.reject(error))) : null
         const message = edited ?? (await thread.send(body))
         all.set(key, { message: message.id, digest, v, title })
         keepPosted(bot)
-        postedDecisions(bot.dataDir, key, { form, v, message: message.id })
-        logger.log(`posted questionnaire ${input.id} v${v} in Discord thread ${t.threadId}`)
+        postedBriefing(bot.dataDir, key, { form, v, message: message.id })
+        logger.log(`posted Briefing ${input.id} v${v} in Discord thread ${t.threadId}`)
         return { id: input.id, v }
       }
-      forgetDecisions(bot.dataDir, key)
+      forgetBriefing(bot.dataDir, key)
       const fits = file.size <= (DISCORD_FILE_MIB[thread.guild.premiumTier] ?? 10) * 1024 * 1024
       const body = {
         content: `Workspace · ${title ?? input.id} · v${v}${fits ? '' : ` · too large for Discord (${Math.ceil(file.size / 1024 / 1024)} MB), open it on Vocorum`}`.slice(0, 2000),
