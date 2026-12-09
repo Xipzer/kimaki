@@ -190,7 +190,7 @@ test('execution failure shows the error and no footer, interrupt shows nothing',
                   {
                     "custom_id": "run-resume:muo062yv:network",
                     "label": "Resume",
-                    "style": 1,
+                    "style": 3,
                     "type": 2,
                   },
                 ],
