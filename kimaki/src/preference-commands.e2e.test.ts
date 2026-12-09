@@ -687,3 +687,71 @@ test('naming the current agent again keeps the session model, and --model wins o
     }
   `)
 })
+
+test('/model with options switches without the menu, through the same write', async () => {
+  const { discord, channelId } = twin
+  const thread = await newThread(channelId, 'Direct model')
+  const user = discord.thread(thread.id).user(TEST_USER_ID)
+  const models = await user.autocomplete({ name: 'model', options: [{ name: 'model', type: 3, value: 'deterministic' }], focused: 'model' })
+  expect(models).toMatchInlineSnapshot(`
+    [
+      {
+        "name": "Deterministic Provider · deterministic-v2",
+        "value": "deterministic-provider/deterministic-v2",
+      },
+      {
+        "name": "Deterministic Provider · Thinker",
+        "value": "deterministic-provider/deterministic-thinker",
+      },
+    ]
+  `)
+  expect(await user.autocomplete({ name: 'model', options: [{ name: 'model', type: 3, value: 'deterministic-provider/deterministic-thinker' }, { name: 'variant', type: 3, value: '' }], focused: 'variant' })).toMatchInlineSnapshot(`
+    [
+      {
+        "name": "None (default)",
+        "value": "none",
+      },
+      {
+        "name": "low",
+        "value": "low",
+      },
+      {
+        "name": "high",
+        "value": "high",
+      },
+    ]
+  `)
+  await user.runSlashCommand({ name: 'model', options: [{ name: 'model', type: 3, value: 'deterministic-provider/deterministic-thinker' }, { name: 'variant', type: 3, value: 'high' }] })
+  await waitForBotMessageContaining({ discord, threadId: thread.id, text: 'Switched model to Thinker (high)' })
+  expect((await sessionModel(thread.id)).model).toMatchInlineSnapshot(`
+    {
+      "id": "deterministic-thinker",
+      "providerID": "deterministic-provider",
+      "variant": "high",
+    }
+  `)
+  // A thinking level alone keeps the model in use.
+  await user.runSlashCommand({ name: 'model', options: [{ name: 'variant', type: 3, value: 'low' }] })
+  await waitForBotMessageContaining({ discord, threadId: thread.id, text: 'Switched model to Thinker (low)' })
+  // A model that is not enabled is refused with the way out.
+  await user.runSlashCommand({ name: 'model', options: [{ name: 'model', type: 3, value: 'nowhere/none' }] })
+  await waitForBotMessageContaining({ discord, threadId: thread.id, text: 'is not an enabled model here' })
+  expect((await discord.thread(thread.id).text()).split('Direct model').at(-1)).toMatchInlineSnapshot(`
+    "
+    --- from: assistant (TestBot)
+    -# *using deterministic-provider/deterministic-v2 ⋅ build*
+    ok
+    -# *main ⋅ Ns ⋅ deterministic-v2*
+    Model set for this session:
+    **Deterministic Provider** / **deterministic-thinker** (high)
+    \`deterministic-provider/deterministic-thinker (high)\`
+    Applies from the next step.
+    -# Switched model to Thinker (high)
+    Model set for this session:
+    **Deterministic Provider** / **deterministic-thinker** (low)
+    \`deterministic-provider/deterministic-thinker (low)\`
+    Applies from the next step.
+    -# Switched model to Thinker (low)
+    \`nowhere/none\` is not an enabled model here. Pick one from the list."
+  `)
+})
