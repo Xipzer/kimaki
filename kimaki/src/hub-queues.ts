@@ -21,6 +21,7 @@ import { cancelQueuedPrompt } from './prompt.ts'
 import { discordMessageId, queuedItems, type PendingInput } from './queue.ts'
 import { oc } from './bot.ts'
 import { syncCopies } from './discord-copy.ts'
+import { terminalEnabled } from './terminal.ts'
 
 const logger = createLogger('QUEUES')
 
@@ -175,7 +176,8 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
 
   async function hello() {
     // Fork (hub-live.ts): the same hello offers the live run feed.
-    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs'] })
+    // Fork (terminal.ts, machine-status.ts): "terminal" only while this machine's own switch is on.
+    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
     on = !!response?.ok
     const answer = on ? await response!.clone().json().catch(() => null) as { features?: unknown } | null : null
     bot!.features.live.setOn(on && Array.isArray(answer?.features) && answer.features.includes('live'))
@@ -347,6 +349,10 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
         for (const t of timers.values()) clearTimeout(t)
         timers.clear()
       }
+    },
+    // The features this bot takes changed (the terminal switch): said again.
+    rehello() {
+      if (bot && hubUrl) void hello()
     },
     settingChanged(threadId: string) {
       if (on) changed(threadId)

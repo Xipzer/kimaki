@@ -58,7 +58,7 @@ async function click(thread: string, customId: string) {
 
 test('hello, then the queue as it changes, and the queue buttons', async () => {
   await waitFor({ label: 'hello and sweep', check: async () => calls.some((c) => c.path === '/hub/hello') && calls.some((c) => c.path === '/hub/queues') || null })
-  expect(calls.find((c) => c.path === '/hub/hello')?.body).toEqual({ features: ['delivery', 'live', 'jobs'] })
+  expect(calls.find((c) => c.path === '/hub/hello')?.body).toEqual({ features: ['delivery', 'live', 'jobs', 'machine-stats', 'machine-log'] })
 
   await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Busy slow-marker' })
   const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 8_000 })).id
