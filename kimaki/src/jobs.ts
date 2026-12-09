@@ -3,8 +3,10 @@
 //   kimaki job set --id dl --label 'Qwen4 downloads' --value 33.2 --max 304.5 --unit GB   (every 15-30 s)
 //        ─▶ this bot: one card message in the session's thread, edited in place (at most every 10 s)
 //        ─▶ the other chat's bot (mirrored): the same card in its thread
-//        ─▶ on a hub: PUT /hub/jobs/<thread>/<id>, typed data for Vocorum's own card
-//   no update for stale_after_s (120) ─▶ the card says "stalled, last update 14:02" (code, not an agent)
+//        ─▶ on a hub with the "jobs" feature (/hub/hello): PUT /hub/jobs/<thread>/<id>, the data of Vocorum's own
+//           card, drawn in place of this bot's message there (message_id)
+//   no update for stale_after_s (120) ─▶ the card says "stalled, last update 14:02" (code, not an agent; the hub
+//           decides the same by its own clock, so a dead machine shows too)
 //   kimaki job done --id dl [--failed 'why'] [--wake] ─▶ final text; --wake prompts the session once
 //
 // Cards survive a restart (<dataDir>/jobs.json): the same message goes on being edited.
@@ -89,14 +91,12 @@ export function cardText(job: Job): string {
   return `✗ ${parts.join(' · ')} · failed after ${took}${job.reason ? `: ${job.reason}` : ''}`
 }
 
-// The typed data a hub gets for its own card (shape agreed with the Vocorum card's lane).
-export function hubBody(job: Job, machine: string | null) {
+// What a hub gets for its own card (the hub's contract: live-job-card-contract.md). Times are the hub's own;
+// `at` only orders this machine's updates.
+export function hubBody(job: Job) {
   return {
-    id: job.id, thread: job.threadId, message_id: job.messageId, machine,
-    label: job.label, value: job.value, max: job.max, unit: job.unit, detail: job.detail,
-    state: job.state, reason: job.reason,
-    started_at: new Date(job.startedAt).toISOString(), updated_at: new Date(job.updatedAt).toISOString(),
-    ended_at: job.endedAt ? new Date(job.endedAt).toISOString() : null, stale_after_s: job.staleAfterS,
+    label: job.label, state: job.state, value: job.value, max: job.max !== null && job.max > 0 ? job.max : null, unit: job.unit, detail: job.detail,
+    error: job.reason, stale_after_s: Math.round(job.staleAfterS), ...(job.messageId && { message_id: job.messageId }), at: job.endedAt ?? job.updatedAt,
   }
 }
 
@@ -108,7 +108,7 @@ const envNumber = (name: string, fallback: number) => (/^\d+(\.\d+)?$/.test(proc
 export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS', EDIT_EVERY_MS), minStaleS = envNumber('KIMAKI_JOB_MIN_STALE_S', 30), now = Date.now }: { editEveryMs?: number; minStaleS?: number; now?: () => number } = {}) {
   const cards = new Map<string, Card>()
   let bot: Bot | null = null
-  let hubRefused = false
+  let hubJobs = false
   const key = (sessionId: string, id: string) => `${sessionId}:${id}`
   const file = () => path.join(bot!.dataDir, 'jobs.json')
 
@@ -131,32 +131,29 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
     card.lastEditAt = now()
     if (job.messageId) {
       const edited = await thread.messages.edit(job.messageId, { content, allowedMentions: { parse: [] } }).catch((error: Error) => error)
-      if (!(edited instanceof Error)) card.shown = content
-      // The card was deleted: the next update posts a new one.
-      else if ('code' in edited && edited.code === 10008) job.messageId = null
+      if (!(edited instanceof Error)) return void (card.shown = content)
+      // The card was deleted: a new one is posted.
+      if ('code' in edited && edited.code === 10008) job.messageId = null
       else return void logger.warn(`job ${job.id}: edit failed`, edited)
-      if (job.messageId) return void publish(job)
     }
     const posted = await thread.send({ content, allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications }).catch((error: Error) => error)
     if (posted instanceof Error) return void logger.warn(`job ${job.id}: post failed`, posted)
     job.messageId = posted.id
     card.shown = content
     save()
-    publish(job)
   }
 
-  // On a hub: the typed data for Vocorum's card. A hub without the route answers 404: said once.
-  function publish(job: Job) {
+  // On a hub that has the job routes: the data of Vocorum's card. Sent on every change, also when the text card
+  // could not be posted, so the hub's own stall check sees every update.
+  function publish(job: Job, method: 'PUT' | 'DELETE' = 'PUT') {
     const b = bot
-    if (!b?.hubGateway || hubRefused) return
-    void fetch(`${b.hubGateway}/hub/jobs/${job.threadId}/${job.id}`, {
-      method: 'PUT', headers: { authorization: `Bot ${b.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(hubBody(job, b.home)), signal: AbortSignal.timeout(10_000),
+    if (!b?.hubGateway || !hubJobs) return
+    void fetch(`${b.hubGateway}/hub/jobs/${job.threadId}/${encodeURIComponent(job.id)}`, {
+      method, headers: { authorization: `Bot ${b.token}`, 'content-type': 'application/json' },
+      ...(method === 'PUT' && { body: JSON.stringify(hubBody(job)) }), signal: AbortSignal.timeout(10_000),
     }).then((response) => {
-      if (response.ok || hubRefused) return
-      if (response.status === 404 || response.status === 405) hubRefused = true
-      logger.warn(`the hub did not take job ${job.id} (HTTP ${response.status})${hubRefused ? '; not sent again until a restart' : ''}`)
-    }, () => undefined)
+      if (!response.ok) logger.warn(`the hub did not take job ${job.id} (${method}, HTTP ${response.status})`)
+    }, (error: Error) => logger.warn(`job ${job.id} not sent to the hub: ${error.message}`))
   }
 
   function render(card: Card, { atOnce = false }: { atOnce?: boolean } = {}) {
@@ -174,6 +171,14 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
     else card.editTimer = setTimeout(run, wait)
   }
 
+  // A change of the job: the text card (paced), and the hub at once. The hub's first word of a job carries the
+  // card's message id, so it waits for the post (and goes without one if the post failed).
+  function changed(card: Card, { atOnce = false }: { atOnce?: boolean } = {}) {
+    render(card, { atOnce })
+    if (card.job.messageId) publish(card.job)
+    else card.writing = card.writing.then(() => publish(card.job))
+  }
+
   function arm(card: Card) {
     if (card.staleTimer) clearTimeout(card.staleTimer)
     card.staleTimer = null
@@ -186,7 +191,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       job.state = 'stalled'
       logger.log(`job ${job.id} in thread ${job.threadId}: no update for ${job.staleAfterS}s, shown as stalled`)
       save()
-      render(card, { atOnce: true })
+      changed(card, { atOnce: true })
     }
     if (left <= 0) stall()
     else card.staleTimer = setTimeout(stall, left)
@@ -245,7 +250,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       job.threadId = threadId
       arm(card!)
       save()
-      render(card!, { atOnce: fresh })
+      changed(card!, { atOnce: fresh })
       if (!input.mirrored) fanOutToPeers(b, 'job.set', { ...input, mirrored: true })
       return { id: job.id, state: job.state, threadId }
     },
@@ -260,7 +265,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       if (job.state === 'done' && job.max !== null && (job.value === null || job.value < job.max)) job.value = job.max
       arm(card)
       save()
-      render(card, { atOnce: true })
+      changed(card, { atOnce: true })
       if (input.mirrored) return { id: job.id, state: job.state }
       fanOutToPeers(b, 'job.done', { ...input, wake: false, mirrored: true })
       logger.log(`job ${job.id} in thread ${job.threadId} ${job.state}${input.wake ? ', waking the session' : ''}`)
@@ -271,6 +276,34 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
         if (woken instanceof Error) logger.warn(`job ${job.id}: wake failed`, woken)
       }
       return { id: job.id, state: job.state }
+    },
+
+    // A card started by mistake: the message goes, and the hub forgets the job.
+    async remove(b: Bot, input: { id: string; sessionId: string; mirrored?: boolean }): Promise<ConfigError | { id: string; removed: boolean }> {
+      const k = key(input.sessionId, input.id)
+      const card = cards.get(k)
+      if (!card) return input.mirrored ? { id: input.id, removed: false } : new ConfigError({ reason: `No job "${input.id}" in this thread` })
+      if (card.editTimer) clearTimeout(card.editTimer)
+      if (card.staleTimer) clearTimeout(card.staleTimer)
+      cards.delete(k)
+      save()
+      await card.writing
+      const { job } = card
+      if (job.messageId) {
+        const thread = await fetchConversation(b, job.threadId)
+        if (!(thread instanceof Error)) await thread.messages.delete(job.messageId).catch((error: Error) => logger.warn(`job ${job.id}: delete failed`, error))
+      }
+      publish(job, 'DELETE')
+      if (!input.mirrored) fanOutToPeers(b, 'job.remove', { ...input, mirrored: true })
+      return { id: job.id, removed: true }
+    },
+
+    // The hub said (in its hello answer) whether it has the job routes.
+    setHub(on: boolean) {
+      const was = hubJobs
+      hubJobs = on
+      // Jobs that started before the hub was known (or while it was away) are sent now.
+      if (on && !was) for (const card of cards.values()) if (card.job.endedAt === null) publish(card.job)
     },
 
     list(sessionId?: string): Job[] {

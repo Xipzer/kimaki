@@ -4,6 +4,8 @@ import type { DeterministicMatcher } from 'opencode-deterministic-provider'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 
 import type { BotHandle } from './main.ts'
+import { runLockRoute } from './lock-routes.ts'
+import { send } from './prompt.ts'
 import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForBotMessageContaining, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
@@ -21,9 +23,9 @@ beforeAll(async () => {
   const origin = new URL(twin.discord.restUrl).origin, originalFetch = globalThis.fetch
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input.toString())
-    if (url.origin !== origin || !/^\/hub\/(hello|queues)/.test(url.pathname)) return originalFetch(input, init)
+    if (url.origin !== origin || !/^\/hub\/(hello|queues|jobs)/.test(url.pathname)) return originalFetch(input, init)
     calls.push({ method: init?.method ?? 'GET', path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : null })
-    return Response.json(url.pathname === '/hub/hello' ? { features: ['delivery'] } : { threads: 0, emptied: 0, refused: [] })
+    return Response.json(url.pathname === '/hub/hello' ? { features: ['delivery', 'jobs'] } : url.pathname.startsWith('/hub/jobs') ? { job: {} } : { threads: 0, emptied: 0, refused: [] })
   })
   await seedProjectChannel({ dataDir, channelId: twin.channelId, guildId: twin.discord.guildId, directory: server.projectDirectory })
   await warmUp({ server })
@@ -56,7 +58,7 @@ async function click(thread: string, customId: string) {
 
 test('hello, then the queue as it changes, and the queue buttons', async () => {
   await waitFor({ label: 'hello and sweep', check: async () => calls.some((c) => c.path === '/hub/hello') && calls.some((c) => c.path === '/hub/queues') || null })
-  expect(calls.find((c) => c.path === '/hub/hello')?.body).toEqual({ features: ['delivery', 'live'] })
+  expect(calls.find((c) => c.path === '/hub/hello')?.body).toEqual({ features: ['delivery', 'live', 'jobs'] })
 
   await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Busy slow-marker' })
   const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 8_000 })).id
@@ -93,4 +95,30 @@ test('hello, then the queue as it changes, and the queue buttons', async () => {
   const seqs = reports(thread).map((b) => b.seq)
   expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
   expect(new Set(seqs).size).toBe(seqs.length)
+})
+
+test('fork (jobs.ts): a hub with the jobs feature gets every change of a live job, with the card message, and its removal', async () => {
+  const started = await send(bot, { channelId: twin.channelId, prompt: 'hub job hello' })
+  if (started instanceof Error) throw started
+  const thread = started.threadId
+  const sessionId = started.sessionId!
+  const run = async (route: string, input: Record<string, unknown>) => {
+    const result = await runLockRoute(bot, { route, input: { sessionId, ...input }, signal: new AbortController().signal })
+    if (result instanceof Error) throw result
+  }
+  const puts = () => calls.filter((c) => c.path === `/hub/jobs/${thread}/dl`)
+  await run('job.set', { id: 'dl', label: 'Model download', value: 10, max: 200, unit: 'GB' })
+  const first = await waitFor({ label: 'first PUT', check: async () => puts()[0] ?? null })
+  const card = (await twin.discord.thread(thread).getMessages()).find((m) => m.content.includes('**Model download**'))!
+  // The hub's first word of the job already names the card's message.
+  expect(first).toMatchObject({ method: 'PUT', body: { label: 'Model download', state: 'running', value: 10, max: 200, unit: 'GB', detail: null, error: null, stale_after_s: 120, message_id: card.id } })
+  expect(typeof first.body.at).toBe('number')
+  await run('job.set', { id: 'dl', value: 60 })
+  await waitFor({ label: 'progress PUT', check: async () => (puts().some((c) => c.body?.value === 60) ? true : null) })
+  await run('job.done', { id: 'dl', failed: 'disk full' })
+  await waitFor({ label: 'failed PUT', check: async () => (puts().some((c) => c.body?.state === 'failed' && c.body.error === 'disk full') ? true : null) })
+  await run('job.set', { id: 'dl', label: 'Model download', value: 1, max: 200 })
+  await waitFor({ label: 'second job', check: async () => (puts().filter((c) => c.body?.state === 'running' && c.body.value === 1).length ? true : null) })
+  await run('job.remove', { id: 'dl' })
+  await waitFor({ label: 'DELETE', check: async () => (puts().some((c) => c.method === 'DELETE') ? true : null) })
 })

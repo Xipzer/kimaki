@@ -592,6 +592,14 @@ export const lockRoutes = {
       return bot.features.jobs.done(bot, { ...input, sessionId })
     },
   }),
+  'job.remove': route({
+    input: z.object({ id: z.string().regex(JOB_ID, { error: 'A job id is 1 to 32 of a-z, 0-9 and -' }), ...sessionTarget, mirrored: z.boolean().optional() }, { error: 'Expected a job object' }),
+    run: async (bot, { threadId, sessionId: given, ...input }) => {
+      const sessionId = sessionOf(bot, { sessionId: given, threadId })
+      if (sessionId instanceof Error) return input.mirrored ? { id: input.id, removed: false } : sessionId
+      return bot.features.jobs.remove(bot, { ...input, sessionId })
+    },
+  }),
   'job.list': route({
     input: z.object({ ...sessionTarget }),
     run: async (bot, { threadId, sessionId: given }) => {
