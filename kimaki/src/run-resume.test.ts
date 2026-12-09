@@ -148,3 +148,26 @@ test('fork: every control of a failure or waiting line has its own custom id (Di
     expect(new Set(all).size).toBe(all.length)
   }
 })
+
+test('fork: out of credit with the next try far off ends the run with the Resume line; a usage limit still waits; a short wait retries', () => {
+  const view = start(emptyView({ sessionId: sessionID, channelId: 'channel', directory: '/project', isNew: false, coordinator: false }), 1_000).view
+  const credit = { type: 'provider.unknown', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' }
+  const stopped = retry(view, 2_000, 3_600_000, credit)
+  expect(stopped.effects.find((e: any) => e.type === 'stop-run')).toEqual({ type: 'stop-run', sessionId: sessionID, at: 2_000 })
+  const [line] = shown(stopped.effects)
+  expect(line!.content).toContain('out of credit or at its limit')
+  expect(line!.ids[0]).toBe(`run-resume:${(2_000).toString(36)}:account`)
+  expect(stopped.view.waiting).toBeNull()
+  expect(stopped.view.failure?.cause).toBe('account')
+  // The interrupt that follows shows nothing and keeps the Resume line pressable.
+  const ended = reduce({ view: stopped.view, prefs: DEFAULT_PREFS, event: { id: 'i', created: 2_500, durable, type: 'session.execution.interrupted', data: { sessionID, reason: 'user' } } as never })
+  expect(shown(ended.effects)).toEqual([])
+  expect(ended.view.failure?.attempt).toBe((2_000).toString(36))
+  expect(ended.view.turn).toBeNull()
+  // A usage limit resets by itself: it waits as before.
+  const limit = retry(view, 2_000, 3_600_000)
+  expect(limit.effects.some((e: any) => e.type === 'stop-run')).toBe(false)
+  expect(limit.view.waiting).not.toBeNull()
+  // A credit error retried within minutes is left to retry.
+  expect(retry(view, 2_000, 30_000, credit).effects.some((e: any) => e.type === 'stop-run')).toBe(false)
+})

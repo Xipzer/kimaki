@@ -31,6 +31,12 @@ export type Cause = 'network' | 'blocked' | 'login' | 'request' | 'account' | 'm
 // An account that cannot pay for the request: out of credit, at its usage limit, or billing is off.
 // An API key out of credit answers 400, like a malformed request, so the text decides.
 const ACCOUNT_TEXT = /credit balance|insufficient[-_\s](?:quota|credits?|funds|balance)|quota[-_\s]exceeded|exceeded your (?:current )?quota|usage[-_\s]limit|spending[-_\s]limit|billing|payment required|out of credits?/i
+// Out of credit or unpaid: waiting does not fix it (a usage limit does reset by itself, and is not one of these).
+const BILLING_TEXT = /credit balance|insufficient[-_\s](?:credits?|funds|balance)|billing|payment required|out of credits?/i
+export function isBillingError(error: StructuredError): boolean {
+  return error.status === 402 || BILLING_TEXT.test(error.message)
+}
+
 const ACCOUNT_TYPES = new Set(['provider.quota', 'provider.chatgpt-limit', 'provider.go-limit', 'provider.free-limit', 'provider.budget-limit', 'provider.model-budget-limit'])
 // A saved login that can no longer renew fails at the token service, which is not typed as auth.
 const LOGIN_TEXT = /login failed|invalid_grant|refresh token|token endpoint returned 40[013]\b|oauth token (?:has )?(?:expired|been revoked)/i

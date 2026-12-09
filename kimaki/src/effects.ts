@@ -212,7 +212,9 @@ export type MirrorPrompt = (threadId: string, prompt: MirroredPrompt) => Promise
 
 // `textLimit`: the longest message the transport takes. Discord: 2000. A Vocorum hub takes any length
 // (Fork), so a hub bot posts each reply whole.
-export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt, textLimit = DISCORD_TEXT_LIMIT, allowed = () => true }: {
+export function createEffectsRunner({ discord, markViewed, footerDefaults, footerModelLimit, mirrorPrompt, textLimit = DISCORD_TEXT_LIMIT, allowed = () => true, stopRun = async () => undefined }: {
+  // Fork: ends the session's run (thread-reducer.ts stop-run).
+  stopRun?: (sessionId: string) => Promise<Error | void>
   // Fork (discord-copy.ts): false for a thread where the Discord copy is off; its effects are dropped.
   allowed?: (threadId: string) => boolean
  discord: Client; markViewed: MarkViewed; footerDefaults: FooterDefaults; footerModelLimit: FooterModelLimit; mirrorPrompt?: MirrorPrompt; textLimit?: number }) {
@@ -372,6 +374,15 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
     if (effect.type === 'rename') {
       // Not awaited: Discord allows two renames of a thread in ten minutes and makes the third wait.
       void renameThread(threadId, effect.name)
+      return
+    }
+    if (effect.type === 'stop-run') {
+      // An old event (a replay) must not stop a run that started since.
+      if (Date.now() - effect.at > 120_000) return
+      void stopRun(effect.sessionId).then((error) => {
+        if (error) logger.warn(`stopping the waiting run of ${effect.sessionId} failed`, error)
+        else logger.log(`run of ${effect.sessionId} stopped: out of credit and the next try is far off`)
+      })
       return
     }
     if (effect.type === 'viewed') {
