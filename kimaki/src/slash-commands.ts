@@ -69,7 +69,7 @@ import { interactionCanUseKimaki, voiceRetryRoutes } from './ingress.ts'
 import { queueActionRoutes } from './hub-queues.ts'
 import { runResumeRoutes } from './run-resume-press.ts'
 import { itemActionRoutes } from './workspace-items.ts'
-import { decisionsRoutes } from './workspace-decisions.ts'
+import { briefingRoutes } from './workspace-briefing.ts'
 import {
   authorOf,
   replyError,
@@ -169,7 +169,7 @@ export function createInteractionRegistry(): InteractionRegistry {
     queueActionRoutes,
     runResumeRoutes,
     itemActionRoutes,
-    decisionsRoutes,
+    briefingRoutes,
     catalogRoutes(),
   ])
 }

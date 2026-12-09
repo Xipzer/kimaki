@@ -312,7 +312,7 @@ test('fork: a Workspace item reaches the hub through the bot that is on it, and 
   }
 }, 90_000)
 
-test('fork: a questionnaire goes to the hub as decisions (as a page on an older hub), and Discord answers it with selects and Send', async () => {
+test('fork: a Briefing goes to the hub as briefing (as a page on an older hub), and Discord answers it with selects or the stepper', async () => {
   const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
   const taken: Array<{ kind: unknown; type: unknown; body: string }> = []
   let version = 0
@@ -327,7 +327,7 @@ test('fork: a questionnaire goes to the hub as decisions (as a page on an older 
       if (req.url === '/kimaki/workspace.copy') return void hub.features.items.copy(onHub, JSON.parse(body)).then((result) => (result instanceof Error ? answer(400, { error: result.message }) : answer(200, result)))
       if (!req.url?.startsWith('/hub/workspace/')) return void answer(404, { message: 'Not found' })
       taken.push({ kind: req.headers['x-ws-kind'], type: req.headers['content-type'], body })
-      if (old && req.headers['x-ws-kind'] === 'decisions') return void answer(400, { error: 'x-ws-kind must be one of html, doc, site' })
+      if (old && req.headers['x-ws-kind'] === 'briefing') return void answer(400, { error: 'x-ws-kind must be one of html, doc, site' })
       answer(200, req.method === 'DELETE' ? {} : { v: ++version })
     })
   })
@@ -343,66 +343,62 @@ test('fork: a questionnaire goes to the hub as decisions (as a page on an older 
   const file = path.join(server.projectDirectory, 'needs.json')
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   fs.writeFileSync(path.join(server.projectDirectory, 'before.png'), Buffer.from(png, 'base64'))
-  const form = (title: string) => ({ id: 'today', title, items: [
-    { id: 'accent', title: 'Colour picker: OK to land?', pictures: [{ file: 'before.png' }], choices: [{ id: 'land', label: 'Looks right, land it', style: 'primary' }, { id: 'changes', label: 'I want changes' }] },
-    { id: 'model', title: 'Routines on Fable?', choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] },
+  const brief = (q2: string) => ({ title: 'Needs you', sections: [
+    { title: 'Landed', items: [{ id: 'nav', title: 'Settings nav', text: ['Matches Discord now.'], pairs: [[{ path: 'before.png', caption: 'Before' }, { path: 'before.png', caption: 'After' }]] }] },
+    { title: 'Decide', items: [
+      { id: 'accent', title: 'Colour picker: OK to land?', choices: [{ label: 'Looks right, land it', primary: true }, { label: 'I want changes' }] },
+      { id: 'panels', title: q2, multi: ['Search results', 'Inbox'] },
+    ] },
   ] })
   const shown = async () => (await twin.discord.thread(discordThread).getMessages()).filter((message) => message.content?.startsWith('Workspace · Needs you · '))
+  const ids = (message: { components?: unknown[] }) => (message.components ?? []).map((r) => (r && typeof r === 'object' && 'components' in r ? (r.components as Array<{ custom_id?: string }>).map((c) => c.custom_id ?? '') : []))
+  const user = twin.discord.thread(discordThread).user(TEST_USER_ID)
+  const thread = twin.discord.thread(discordThread)
   try {
-    fs.writeFileSync(file, JSON.stringify(form('Needs you')))
+    fs.writeFileSync(file, JSON.stringify(brief('Which side panels do you use?')))
     expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json' })).toMatchObject({ id: 'needs-you', v: 1 })
-    expect(taken[0]).toMatchObject({ kind: 'decisions', type: 'application/json' })
-    expect(JSON.parse(taken[0]!.body).items[0].pictures).toEqual([{ src: `data:image/png;base64,${png}` }])
+    expect(taken[0]).toMatchObject({ kind: 'briefing', type: 'application/json' })
+    expect(JSON.parse(taken[0]!.body).sections[0].items[0].pairs[0][0]).toEqual({ src: `data:image/png;base64,${png}`, caption: 'Before' })
 
-    const posted = await waitFor({ label: 'the questionnaire on Discord', check: async () => (await shown())[0] ?? null })
+    const posted = await waitFor({ label: 'the Briefing on Discord', check: async () => (await shown())[0] ?? null })
     expect(posted.content).toContain('Pick one: Looks right, land it / I want changes')
-    const ids = (posted.components ?? []).map((row) => ('components' in row ? row.components.map((c) => ('custom_id' in c ? c.custom_id : '')) : []))
-    expect(ids).toEqual([['dec:pick:needs-you:0'], ['dec:pick:needs-you:1'], ['dec:send:needs-you']])
+    expect(ids(posted)).toEqual([['brief:pick:needs-you:0'], ['brief:pick:needs-you:1'], ['brief:send:needs-you']])
+    await user.selectMenu({ messageId: posted.id, customId: 'brief:pick:needs-you:0', values: ['c0'] })
+    await user.selectMenu({ messageId: posted.id, customId: 'brief:pick:needs-you:1', values: ['m1'] })
+    await user.clickButton({ messageId: posted.id, customId: 'brief:send:needs-you' })
+    await waitFor({ label: 'the answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered)') ? true : null) })
 
-    const user = twin.discord.thread(discordThread).user(TEST_USER_ID)
-    await user.selectMenu({ messageId: posted.id, customId: 'dec:pick:needs-you:0', values: ['land'] })
-    await user.selectMenu({ messageId: posted.id, customId: 'dec:pick:needs-you:1', values: ['__skip'] })
-    await user.clickButton({ messageId: posted.id, customId: 'dec:send:needs-you' })
-    await waitFor({ label: 'the answers as a turn', timeout: 15_000, check: async () => ((await twin.discord.thread(discordThread).text()).includes('Answers to Needs you (1 answered, 1 skipped)') ? true : null) })
-
-    // An older hub refuses the kind: the same questionnaire goes as the page that draws it.
+    // An older hub refuses the kind: the same Briefing goes as the page that draws it.
     old = true
-    fs.writeFileSync(file, JSON.stringify(form('Needs you')).replace('Routines on Fable?', 'Routines on Fable 5.2?'))
+    fs.writeFileSync(file, JSON.stringify(brief('Which side panels do you keep open?')))
     expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', title: 'Needs you' })).toMatchObject({ id: 'needs-you', v: 2 })
-    expect(taken.slice(-2).map((call) => call.kind)).toEqual(['decisions', 'html'])
-    expect(taken.at(-1)!.body).toContain('data-vk-decisions')
-    await waitFor({ label: 'the message edited', check: async () => ((await shown())[0]?.content.includes('Routines on Fable 5.2?') ? true : null) })
+    expect(taken.slice(-2).map((call) => call.kind)).toEqual(['briefing', 'html'])
+    expect(taken.at(-1)!.body).toContain('data-vk-briefing')
+    await waitFor({ label: 'the message edited', check: async () => ((await shown())[0]?.content.includes('keep open') ? true : null) })
     expect(await shown()).toHaveLength(1)
+
+    // Five asks, one only written: one Answer here button, stepped through in a message only the person sees.
+    old = false
+    const many = { title: 'Needs you', sections: [{ title: 'Decide', items: [
+      ...[1, 2, 3, 4].map((n) => ({ id: `q${n}`, title: `Question ${n}?`, choices: [{ label: 'Yes' }, { label: 'No' }] })),
+      { id: 'why', title: 'Why?', free: true, free_hint: 'Say why' },
+    ] }] }
+    fs.writeFileSync(file, JSON.stringify(many))
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', kind: 'briefing' })).toMatchObject({ id: 'needs-you' })
+    const card = await waitFor({ label: 'the stepper card', check: async () => ((c) => (c && ids(c)[0]?.[0] === 'brief:step:needs-you:0' ? c : null))((await shown())[0]) })
+    const opened = await user.clickButton({ messageId: card.id, customId: 'brief:step:needs-you:0' })
+    await thread.waitForInteractionAck({ interactionId: opened.id, timeout: 10_000 })
+    expect((JSON.parse((await thread.getInteractionResponse(opened.id))?.data ?? '{}') as { content?: string }).content).toContain('**1/5. Question 1?**')
+    const eph = await waitFor({ label: 'the step message', check: async () => (await thread.getInteractionResponse(opened.id))?.messageId ?? null })
+    await thread.waitForInteractionAck({ interactionId: (await user.selectMenu({ messageId: eph, customId: 'brief:choose:needs-you:0', values: ['c0'] })).id, timeout: 10_000 })
+    for (const customId of ['brief:next:needs-you:0', 'brief:skip:needs-you:1']) await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId })).id, timeout: 10_000 })
+    await thread.waitForInteractionAck({ interactionId: (await user.submitModal({ customId: 'brief:note:needs-you:4', messageId: eph, fields: [{ customId: 'text', value: 'Because it is late' }] })).id, timeout: 10_000 })
+    await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId: 'brief:send:needs-you' })).id, timeout: 10_000 })
+    await waitFor({ label: 'the stepped answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered, 1 skipped, 2 left open)') ? true : null) })
+    expect(await thread.text()).toContain('Why?: Because it is late')
 
     expect(await discord.features.items.change(discord, { op: 'close', id: 'needs-you', sessionId })).toMatchObject({ closed: true })
     await waitFor({ label: 'the message deleted', check: async () => ((await shown()).length === 0 ? true : null) })
-
-    // Five items, one only written: one Answer here button, stepped through in a message only the person sees.
-    old = false
-    const many = { id: 'many', title: 'Needs you', items: [
-      ...[1, 2, 3, 4].map((n) => ({ id: `q${n}`, title: `Question ${n}?`, choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] })),
-      { id: 'why', title: 'Why?', text: 'Say why' },
-    ] }
-    fs.writeFileSync(file, JSON.stringify(many))
-    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', kind: 'decisions' })).toMatchObject({ id: 'needs-you' })
-    const card = await waitFor({ label: 'the stepper card', check: async () => (await shown())[0] ?? null })
-    expect((card.components ?? []).map((row) => ('components' in row ? row.components.map((c) => ('custom_id' in c ? c.custom_id : '')) : []))).toEqual([['dec:step:needs-you:0']])
-    const thread = twin.discord.thread(discordThread)
-    const opened = await user.clickButton({ messageId: card.id, customId: 'dec:step:needs-you:0' })
-    await thread.waitForInteractionAck({ interactionId: opened.id, timeout: 10_000 })
-    const reply = await thread.getInteractionResponse(opened.id)
-    expect((JSON.parse(reply?.data ?? '{}') as { content?: string }).content).toContain('**1/5. Question 1?**')
-    const eph = await waitFor({ label: 'the step message', check: async () => (await thread.getInteractionResponse(opened.id))?.messageId ?? null })
-    const steps = [
-      user.selectMenu({ messageId: eph, customId: 'dec:spick:needs-you:0', values: ['yes'] }),
-    ]
-    for (const done of steps) await thread.waitForInteractionAck({ interactionId: (await done).id, timeout: 10_000 })
-    for (const customId of ['dec:next:needs-you:0', 'dec:skip:needs-you:1']) await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId })).id, timeout: 10_000 })
-    await thread.waitForInteractionAck({ interactionId: (await user.submitModal({ customId: 'dec:note:needs-you:4', messageId: eph, fields: [{ customId: 'text', value: 'Because it is late' }] })).id, timeout: 10_000 })
-    await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId: 'dec:send:needs-you' })).id, timeout: 10_000 })
-    await waitFor({ label: 'the stepped answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered, 1 skipped, 2 left open)') ? true : null) })
-    expect(await thread.text()).toContain('5. Why?: "Because it is late"')
-    expect(await discord.features.items.change(discord, { op: 'close', id: 'needs-you', sessionId })).toMatchObject({ closed: true })
   } finally {
     peers.splice(0, peers.length, ...real)
     await new Promise((settle) => stand.close(settle))
