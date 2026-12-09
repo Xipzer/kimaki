@@ -311,6 +311,11 @@ test('CLI help documents the supported P7 commands', async () => {
         --failed <why>                  The job failed: shown on the card
         --wake                          Prompt the session once now that the job has ended
 
+      job remove                        Remove a job card started by mistake
+        --data-dir <path>               Data directory (default: ~/.kimaki)
+        -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
+        --id <name>                     Job name
+
       job list                          Live job cards of this session (or of every session with --all)
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
