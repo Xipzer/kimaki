@@ -29,7 +29,7 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
-import { briefingMessage, briefingTurn, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
+import { briefingFiles, briefingMessage, briefingTurn, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -75,8 +75,7 @@ const SCAN_PIECE = 4 * 1024 * 1024
 const SCAN_OVERLAP = 4096
 
 const refuse = (reason: string) => new ConfigError({ reason })
-// What a Briefing put says where it cannot be drawn: the briefing skill then asks in the chat.
-export const NO_WORKSPACE = 'This thread has no Vocorum Workspace: ask in the chat (see the briefing skill).'
+// What a Briefing put says where the hub cannot draw it: the briefing skill then asks in the chat.
 export const NO_BRIEFING_HUB = 'This Vocorum hub has no Briefing yet: ask in the chat (see the briefing skill).'
 
 // A .json item that is a Briefing (or was said to be one), read for the hub (`inline` pictures) or for Discord's
@@ -462,10 +461,14 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       if (before && before.digest === digest && before.title === title) return { id: input.id, v: before.v, unchanged: true }
       const v = input.v ?? (before?.v ?? 0) + 1
       // A Briefing: its text, with selects or a stepper to answer it here.
-      const form = await questionnaire(t, input, file, 'count')
+      const form = await questionnaire(t, input, file, 'inline')
       if (form instanceof Error) return form
       if (form) {
-        const body = { ...briefingMessage({ item: input.id, title: title ?? form.title, v, form }), allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const }
+        const pictures = briefingFiles(form, (DISCORD_FILE_MIB[thread.guild.premiumTier] ?? 10) * 1024 * 1024)
+        const body = {
+          ...briefingMessage({ item: input.id, title: title ?? form.title, v, form, attached: { files: pictures.files.length, left: pictures.left } }),
+          files: pictures.files, allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const,
+        }
         const edited = before ? await thread.messages.edit(before.message, { ...body, attachments: [] }).catch((error: unknown) => (gone(error) ? null : Promise.reject(error))) : null
         const message = edited ?? (await thread.send(body))
         all.set(key, { message: message.id, digest, v, title })
@@ -606,9 +609,13 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       return done
     }
     if (bot.peerDataDirs.length === 0) {
+      // No Workspace: a Briefing is posted in the chat alone (text, pictures, selects or Answer here, Send),
+      // and its Send gives the same one turn. Closing one takes its message down.
+      if (input.op === 'close' && postedItems(bot).has(`${t.threadId}/${input.id}`)) return post(bot, t, input)
       const file = input.file !== undefined && input.op !== 'close' ? await resolveItemFile({ directory: t.directory, file: input.file }) : null
       const briefing = file && !(file instanceof Error) ? await questionnaire(t, input, file, 'count') : null
-      if (input.kind === 'briefing' || (briefing && !(briefing instanceof Error))) return refuse(NO_WORKSPACE)
+      if (briefing instanceof Error) return briefing
+      if (briefing || (input.kind === 'briefing' && file instanceof Error)) return file instanceof Error ? file : post(bot, t, input)
       return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
     }
     let receipt: ItemReceipt | null = null

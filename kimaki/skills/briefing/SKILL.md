@@ -99,11 +99,13 @@ words with " | ". Act on every item, then reply with a short table: item, their 
 happens now. A changed answer from a newer version says what it was before.
 
 ## Without a Vocorum Workspace
-If `kimaki_workspace` says this thread has no Workspace (a chat with no Vocorum hub), ask in the
-chat instead, so nothing is lost:
-- Send the report part as one short message: the stat line, what is not done, then each section
-  as a few bullets.
-- Ask each decision with `kimaki buttons` (one call per decision, up to three short options, the
-  go option `:green`), easiest first, and wait for each click before the next.
-- For "tick all that apply" or a written answer, ask in plain text with the options numbered, and
-  accept a reply like "1, 3" or their own words.
+- **No Vocorum hub** (a Discord-only chat): the same `kimaki_workspace` call posts the Briefing in the
+  chat instead, as text with its pictures attached, select menus for the choices and boxes, and a
+  Send button (or one "Answer here" button that steps through the items). The answers arrive as the
+  same one turn.
+- **A hub without Briefing yet** (the call is refused with "ask in the chat"): ask in the chat, so
+  nothing is lost. Send the report part as one short message (the stat line, what is not done, then
+  each section as a few bullets); ask each decision with `kimaki buttons` (one call per decision, up
+  to three short options, the go option `:green`), easiest first; for "tick all that apply" or a
+  written answer, ask in plain text with the options numbered and accept a reply like "1, 3" or
+  their own words.

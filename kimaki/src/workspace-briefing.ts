@@ -221,10 +221,37 @@ function boxesSelect(item: Item, index: number, customId: string, pick: Pick | u
   )
 }
 
-/** The message that stands for a Briefing on Discord. */
-export function briefingMessage({ item, title, v, form }: { item: string; title: string; v: number; form: Briefing }) {
+// The Briefing's pictures as files for the Discord message, in page order, as many as Discord takes (10 files and
+// the server's upload size); `left` counts the rest.
+export function briefingFiles(form: Briefing, maxBytes: number): { files: Array<{ attachment: Buffer; name: string }>; left: number } {
+  const files: Array<{ attachment: Buffer; name: string }> = []
+  let left = 0
+  let total = 0
+  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+  for (const item of form.sections.flatMap((section) => section.items)) {
+    const all = [...item.pairs.flat(), ...item.pictures]
+    for (const [n, picture] of all.entries()) {
+      const found = /^data:image\/(png|jpeg|gif|webp);base64,(.+)$/.exec(picture.src)
+      const bytes = found ? Buffer.from(found[2]!, 'base64') : null
+      if (!bytes || bytes.length < 16 || files.length >= 10 || total + bytes.length > maxBytes) {
+        if (bytes && bytes.length >= 16) left++
+        continue
+      }
+      total += bytes.length
+      const ext = found![1] === 'jpeg' ? 'jpg' : found![1]
+      files.push({ attachment: bytes, name: `${slug(item.id)}-${n + 1}${picture.caption ? `-${slug(picture.caption)}` : ''}.${ext}` })
+    }
+  }
+  return { files, left }
+}
+
+/** The message that stands for a Briefing on Discord; `attached` pictures go with it as files. */
+export function briefingMessage({ item, title, v, form, attached }: { item: string; title: string; v: number; form: Briefing; attached?: { files: number; left: number } }) {
   const head = `Workspace · ${title} · v${v}`
-  const plain = briefingPlain(form)
+  // The pictures are on the message, not only in the Workspace.
+  const plain = attached?.files
+    ? `${briefingPlain(form).replace(/(\d+) (pictures?) in the Workspace/g, '$1 $2 attached')}${attached.left ? `\n\n${attached.left} more ${attached.left === 1 ? 'picture' : 'pictures'} did not fit on Discord` : ''}`
+    : briefingPlain(form)
   const room = 2000 - head.length - NOTE.length - 8
   const content = `${head}\n\n${plain.length > room ? `${plain.slice(0, room - 40)}…\n(the rest: open it in Vocorum)` : plain}\n\n${NOTE}`
   const asks = askItems(form)
