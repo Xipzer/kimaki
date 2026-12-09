@@ -35,8 +35,10 @@ type Left = { id: string; outcome: Outcome; thread?: string; messageId?: string 
 type Sleep = { until: number; reason: string } | null
 type Report = { seq: number; items: QueueItem[]; left: Left[]; sleep: Sleep; merge_auto?: boolean }
 
+// A Discord message id is a snowflake (17 to 20 digits). Prompts sent from the CLI get a UUID there instead: one
+// starting with digits ("msg_discord_1c32…") read as message "1", two collided, and the hub refused the whole report.
 export function itemIdOf(inboxID: string): string {
-  const message = inboxID.match(/^msg_discord_(\d+)/)
+  const message = inboxID.match(/^msg_discord_(\d{17,20})(?![0-9a-f-])/)
   return message ? `m${message[1]}` : inboxID.replace(/_f\d+$/, '').slice(0, 64)
 }
 
