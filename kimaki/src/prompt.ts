@@ -557,13 +557,6 @@ export async function dispatch(
   const sessionId = replaced ?? bound
   // Fork: the sending session and sessions the text names become linked sessions (session-links.ts).
   await recordPromptLinks(bot, { sessionId, text: routeText(route), senderSessionId: sender?.sessionId })
-  // Fork: instruction entries of this session (post relay, vault names, the live job card), written between
-  // runs only (when-idle.ts); a slow hub does not hold the prompt (2 s at most).
-  await whenIdle(bot, conversation.id, async () => {
-    await syncPostInstructions(bot, sessionId)
-    await Promise.race([syncSecretInstructions(bot, { sessionId, threadId: conversation.id }), sleep(2_000)])
-    await syncJobInstructions(bot, sessionId)
-  })
   const project = replaced ? await conversationProject(bot, conversation) : found
   if (project instanceof Error) return project
   const marked = await ensureSessionMarker(bot, {
@@ -574,6 +567,14 @@ export async function dispatch(
     userId: author.id,
   })
   if (marked instanceof Error) return marked
+  // Fork: this session's instruction entries (post relay, vault names, the live job card), after the marker, which
+  // writes a session's first instructions with the job card in them. Written between runs only (when-idle.ts); a
+  // slow hub does not hold the prompt (2 s at most).
+  await whenIdle(bot, conversation.id, async () => {
+    await syncPostInstructions(bot, sessionId)
+    await Promise.race([syncSecretInstructions(bot, { sessionId, threadId: conversation.id }), sleep(2_000)])
+    await syncJobInstructions(bot, sessionId)
+  })
   // A person wrote in a worker thread: its coordinator learns about it now, without waking (the run's end wakes it).
   if (!sender && conversation.isThread() && route.kind !== 'new-session') {
     void noteThreadPrompt(bot, { sessionId, threadId: conversation.id, threadName: conversation.name, text: routeText(route), username: author.username, kind: route.kind })
