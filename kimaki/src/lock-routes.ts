@@ -522,19 +522,20 @@ export const lockRoutes = {
       names: z.array(z.string().regex(SECRET_NAME, { error: 'Secret names are letters, digits and _' })).min(1, { error: 'Name at least one secret' }).max(20),
       threadId: text('threadId').optional(),
       sessionId: text('sessionId').optional(),
+      forwarded: z.boolean().optional(),
     }),
-    run: async (bot, { names, threadId, sessionId }) => {
+    run: async (bot, { names, threadId, sessionId, forwarded }) => {
       const thread = threadId ?? (sessionId ? bot.store.getState().sessionThreads[sessionId] : undefined)
       if (!thread) return new ConfigError({ reason: 'Run it from an agent shell (its thread decides which secrets it may use)' })
-      return useSecrets(bot, { names, threadId: thread })
+      return useSecrets(bot, { names, threadId: thread, forwarded })
     },
   }),
   'secret.names': route({
-    input: z.object({ threadId: text('threadId').optional(), sessionId: text('sessionId').optional() }),
-    run: async (bot, { threadId, sessionId }) => {
+    input: z.object({ threadId: text('threadId').optional(), sessionId: text('sessionId').optional(), forwarded: z.boolean().optional() }),
+    run: async (bot, { threadId, sessionId, forwarded }) => {
       const thread = threadId ?? (sessionId ? bot.store.getState().sessionThreads[sessionId] : undefined)
       if (!thread) return new ConfigError({ reason: 'Run it from an agent shell (its thread decides which secrets it may use)' })
-      return { names: await secretNames(bot, thread) }
+      return { names: await secretNames(bot, thread, { forwarded }) }
     },
   }),
   'secret.remember': route({
