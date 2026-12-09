@@ -1,9 +1,11 @@
 // Fork (discord-copy.ts): with the hub's Discord copy off, a hub session gets no Discord thread and a message
 // typed on Discord there is answered with one line; turned back on, the session is copied from then on.
 import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
-import { applyCopySettings, copyAllowed, resolveCopy } from './discord-copy.ts'
+import { applyCopySettings, copyAllowed, knownCopies, resolveCopy, sendCopies } from './discord-copy.ts'
 import type { BotHandle } from './main.ts'
 import { send } from './prompt.ts'
 import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
@@ -81,4 +83,56 @@ test('copy off: the hub session runs with no Discord thread and Discord messages
   await waitForFooter({ discord: twin.discord, threadId: started.threadId, count: 3 })
   await new Promise((resolve) => setTimeout(resolve, 1_000))
   expect((await twin.discord.thread(discordThread).getMessages()).length).toBe(before)
+})
+
+test('item 32: the Discord copy of a hub thread is told to the hub at once, and every known pair again after a hello', async () => {
+  await applyCopySettings(discord, { hub: true, channels: {} })
+  // A stand-in for the hub-side bot's lock port (copy.pairs) and for the hub's route.
+  const told: unknown[] = []
+  const hubCalls: Array<{ copies: Array<{ copy: string; thread: string }> }> = []
+  let refuse: string | null = null
+  const stand = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}')
+      const answer = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+      if (req.url === '/kimaki/copy.pairs') return void (told.push(body), answer(200, { data: { added: 0 } }))
+      if (req.url !== '/hub/mirror/thread-copies' || req.method !== 'PUT') return void answer(404, { message: 'Not found' })
+      hubCalls.push(body)
+      const bad = body.copies.find((p: { copy: string }) => p.copy === refuse)
+      if (bad) return void answer(409, { message: `Thread ${bad.copy} is in another channel than ${bad.thread}` })
+      answer(200, { copies: body.copies.length, added: body.copies.length })
+    })
+  })
+  await new Promise<void>((settle) => stand.listen(0, '127.0.0.1', settle))
+  const port = (stand.address() as { port: number }).port
+  const peer = tempDataDir()
+  fs.mkdirSync(peer, { recursive: true })
+  fs.writeFileSync(path.join(peer, 'lock-token'), 'peer-token')
+  fs.writeFileSync(path.join(peer, 'lock-port'), String(port))
+  const peers = discord.peerDataDirs as string[]
+  peers.push(peer)
+  try {
+    const started = await send(hub, { channelId: twin.quietChannelId, prompt: 'copy-marker pairs' })
+    if (started instanceof Error) throw started
+    const copy = await waitFor({ label: 'adopted', timeout: 15_000, check: async () => discord.store.getState().sessionThreads[started.sessionId!] ?? null })
+    expect(copy).not.toBe(started.threadId)
+    await waitFor({ label: 'told at once', check: async () => (told.length ? true : null) })
+    expect(told).toEqual([{ copies: [{ copy, thread: started.threadId }] }])
+    expect(await knownCopies(discord)).toContainEqual({ copy, thread: started.threadId })
+
+    // The hub bot's send: one call; a refused pair is left out, not the rest.
+    const onHub = { hubGateway: `http://127.0.0.1:${port}`, token: 't' }
+    expect(await sendCopies(onHub, [{ copy, thread: started.threadId }, { copy: '42', thread: '43' }])).toBe(2)
+    refuse = '42'
+    expect(await sendCopies(onHub, [{ copy, thread: started.threadId }, { copy: '42', thread: '43' }])).toBe(1)
+    expect(hubCalls.map((call) => call.copies.length)).toEqual([2, 2, 1, 1])
+    // A hub from before the route: nothing more is tried.
+    expect(await sendCopies({ hubGateway: `http://127.0.0.1:${port}/old`, token: 't' }, [{ copy, thread: started.threadId }])).toBe(0)
+  } finally {
+    peers.splice(peers.indexOf(peer), 1)
+    await new Promise((settle) => stand.close(settle))
+    fs.rmSync(peer, { recursive: true, force: true })
+  }
 })
