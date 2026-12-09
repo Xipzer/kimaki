@@ -36,6 +36,7 @@ import { threadFollowers } from './session-events.ts'
 import type { ScheduledRun } from './system-prompt.ts'
 import type { TranscriptionBaseUrls } from './voice.ts'
 import type { RealtimeBaseUrls, VoiceCalls } from './voice-call.ts'
+import type { Terminal } from './terminal.ts'
 
 const logger = createLogger('BOT')
 
@@ -71,6 +72,8 @@ export type BotFeatures = {
   jobs: Jobs
   // Fork (workspace-relay.ts): requests to a Workspace site, from the hub to the web app on this machine.
   siteRelay: SiteRelay
+  // Fork (terminal.ts): the Dashboard's terminal on this machine, opened only by the hub.
+  terminal: Terminal
   queues: HubQueues
   live: HubLive
 }
