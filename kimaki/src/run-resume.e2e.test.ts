@@ -11,6 +11,7 @@ const matchers: DeterministicMatcher[] = [
   // Errors OpenCode does not retry, so the run fails at once.
   // A stream error OpenCode retries by itself after a wait.
   { id: 'hangs', priority: 100, when: { latestUserTextIncludes: 'limit-marker' }, then: { parts: [{ type: 'error', error: { message: "This request would exceed your account's rate limit" } }] } },
+  { id: 'broke', priority: 100, when: { latestUserTextIncludes: 'credit-marker' }, then: { parts: [{ type: 'error', error: { message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' } }] } },
   { id: 'blocked', priority: 100, when: { latestUserTextIncludes: 'blocked-marker' }, then: { parts: [{ type: 'error', error: { message: 'Request blocked by content filtering policy' } }] } },
 ]
 
@@ -22,6 +23,7 @@ const dataDir = tempDataDir()
 beforeAll(async () => {
   // OpenCode's first retry waits 2 s: count that as a long wait here.
   process.env['KIMAKI_RETRY_NOW_AFTER_MS'] = '1000'
+  process.env['KIMAKI_BILLING_STOP_AFTER_MS'] = '1000'
   ;[server, twin] = await Promise.all([startOpencodeTestServer({ matchers, models: { 'deterministic-spare': { name: 'Spare model' } } }), startTwin()])
   await seedProjectChannel({ dataDir, channelId: twin.channelId, guildId: twin.discord.guildId, directory: server.projectDirectory })
   await warmUp({ server })
@@ -30,6 +32,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   delete process.env['KIMAKI_RETRY_NOW_AFTER_MS']
+  delete process.env['KIMAKI_BILLING_STOP_AFTER_MS']
   await bot?.stop()
   await Promise.all([server?.stop(), twin?.stop()])
   fs.rmSync(dataDir, { recursive: true, force: true })
@@ -75,4 +78,21 @@ test('a run waiting to retry offers Retry now; a press stops the wait and carrie
   expect(text).toContain('Retried now by')
   expect(text).not.toContain('Continue the task')
   expect((await twin.discord.thread(thread).getMessages()).find((m) => m.id === line.id)!.components ?? []).toEqual([])
+})
+
+test('out of credit: the run ends at the first long wait with the Resume line, the session is idle, and Resume carries on', async () => {
+  const before = new Set((await twin.discord.channel(twin.channelId).getThreads()).map((t) => t.id))
+  await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Spend the credit-marker' })
+  const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 10_000, predicate: (t) => !before.has(t.id) })).id
+  const line = await waitFor({ label: 'credit line', timeout: 20_000, check: async () => (await twin.discord.thread(thread).getMessages()).find((m) => JSON.stringify(m.components ?? []).includes(':account')) ?? null })
+  expect(line.content).toContain('Your credit balance is too low')
+  expect(line.content).toContain('out of credit or at its limit')
+  const sessionId = bot.store.getState().roots[thread]!
+  const client = await server.client()
+  // Idle within seconds, not at the next retry: nothing else waits behind this run.
+  await waitFor({ label: 'idle', timeout: 10_000, check: async () => (sessionId in (await client.session.active()) ? null : true) })
+  expect((await twin.discord.thread(thread).text())).not.toContain('retrying')
+  const button = (line.components![0] as any).components.find((c: any) => c.label === 'Resume')
+  await twin.discord.simulateButtonClick({ channelId: thread, userId: TEST_USER_ID, messageId: line.id, customId: button.custom_id, guildId: twin.discord.guildId })
+  await waitFor({ label: 'carried on', timeout: 20_000, check: async () => (await twin.discord.thread(thread).text()).includes('Carried on with the orchard.') || null })
 })

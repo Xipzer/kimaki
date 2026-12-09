@@ -75,6 +75,7 @@ function uiLine(message: UiMessage): string {
 export function effectLines(effects: Effect[]): string[] {
   return effects.flatMap((effect) => {
     if (effect.type === 'viewed') return []
+    if (effect.type === 'stop-run') return ['(run stopped)']
     if (effect.type === 'typing') return `[typing ${effect.on ? 'on' : 'off'}]`
     if (effect.type === 'attachments') return `[attachments ${effect.files.map((file) => file.name).join(', ')}]`
     if (effect.type === 'markdown') return `${effect.replyTo ? `[reply to ${effect.replyTo}] ` : ''}${effect.blankLineBefore ? '\\n' : ''}${effect.text}`

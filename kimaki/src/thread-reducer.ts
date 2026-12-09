@@ -33,7 +33,7 @@ import type {
 
 import type { Verbosity } from './db.ts'
 import { thinkingDelta, thinkingEnded, thinkingStarted, type Thinking, type ThinkingEffect } from './thinking-status.ts'
-import { failureMessage, newFailure, newWaiting, readResumeMark, resumeKey, settledMessage, waitingMessage, type Failure, type Waiting } from './run-resume.ts'
+import { failureMessage, isBillingError, newFailure, newWaiting, readResumeMark, resumeKey, settledMessage, waitingMessage, type Failure, type Waiting } from './run-resume.ts'
 import {
   asSubtext,
   button,
@@ -187,6 +187,8 @@ export type Effect =
   // Marks the root execution that went idle at `idle` as read in OpenCode, once
   // the lines before it are posted. Bots cannot see Discord read state.
   | { type: 'viewed'; sessionId: string; idle: number }
+  // Fork: stop the run of this session (a retry far ahead on an error that waiting does not fix). `at`: when it was decided.
+  | { type: 'stop-run'; sessionId: string; at: number }
   // Fork: the session got a new title; this chat's thread takes the same name (effects.ts).
   | { type: 'rename'; name: string }
 
@@ -255,6 +257,8 @@ export type Prefs = {
   preferredModels?: readonly string[]
   // Fork (run-resume.ts): a retry that waits at least this long carries Retry now. Default 60 s.
   retryNowAfterMs?: number
+  // Fork: a retry this far ahead (ms) on a credit or billing error ends the run instead of waiting. Default 5 min.
+  billingStopAfterMs?: number
 }
 
 const RETRY_NOTICE_INTERVAL_MS = 10_000
@@ -628,6 +632,18 @@ function applyRoot(context: Context & { event: V2Event }) {
       return
     }
     case 'session.retry.scheduled': {
+      // Fork: out of credit and the next try far off: the run ends now with the Resume line, so the session is idle
+      // (routines and nudges are not held up by a run that only waits) and the person sees why.
+      if (isBillingError(event.data.error) && event.data.at - event.created >= (prefs.billingStopAfterMs ?? 5 * 60_000)) {
+        closeWaiting(context)
+        closeThinking(context)
+        const failure = newFailure({ error: event.data.error, at: event.created, model: draft.turn?.model ?? null })
+        if (draft.failure) emit({ type: 'edit', key: resumeKey(draft.failure.attempt), messages: [settledMessage(draft.failure, 'Stopped again on the same error')] })
+        draft.failure = failure
+        emit({ type: 'show', key: resumeKey(failure.attempt), messages: [failureMessage({ failure, models: prefs.models, first: [...draft.recentModels, ...(prefs.preferredModels ?? [])] })], replyTo: null, notify: true })
+        emit({ type: 'stop-run', sessionId: draft.sessionId, at: event.created })
+        return
+      }
       // Fork (run-resume.ts): a long wait says when, and can be retried now or moved to another model.
       if (event.data.at - event.created >= (prefs.retryNowAfterMs ?? 60_000)) {
         closeWaiting(context)

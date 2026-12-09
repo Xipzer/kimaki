@@ -103,6 +103,8 @@ export function createEventLoop({
   // Fork (run-resume.ts): models a blocked run offers right after the thread's own, as providerID/id.
   const PREFERRED_MODELS = (process.env['KIMAKI_RESUME_MODELS'] ?? '').split(',').map((m) => m.trim()).filter(Boolean)
   const RETRY_NOW_AFTER_MS = /^\d+$/.test(process.env['KIMAKI_RETRY_NOW_AFTER_MS'] ?? '') ? Number(process.env['KIMAKI_RETRY_NOW_AFTER_MS']) : undefined
+  // Fork: how far ahead a retry on a credit or billing error must be for the run to end instead (default 5 min).
+  const BILLING_STOP_AFTER_MS = /^\d+$/.test(process.env['KIMAKI_BILLING_STOP_AFTER_MS'] ?? '') ? Number(process.env['KIMAKI_BILLING_STOP_AFTER_MS']) : undefined
   const modelCatalog = new Map<string, { load: Promise<void>; models: Prefs['models'] | null }>()
   const coldThreads = new Map<string, Held>()
   const unknownSessions = new Map<string, Held>()
@@ -155,7 +157,7 @@ export function createEventLoop({
     if (!view) return
     const verbosity = state.verbosity[view.channelId] ?? verbosityFromV1(null)
     const models = modelCatalog.get(view.directory)?.models ?? {}
-    const result = reduce({ view, event, prefs: { verbosity, models, preferredModels: PREFERRED_MODELS, ...(RETRY_NOW_AFTER_MS !== undefined && { retryNowAfterMs: RETRY_NOW_AFTER_MS }) } })
+    const result = reduce({ view, event, prefs: { verbosity, models, preferredModels: PREFERRED_MODELS, ...(RETRY_NOW_AFTER_MS !== undefined && { retryNowAfterMs: RETRY_NOW_AFTER_MS }), ...(BILLING_STOP_AFTER_MS !== undefined && { billingStopAfterMs: BILLING_STOP_AFTER_MS }) } })
     if (result.view === view) effects.run(threadId, result.effects)
     else commit({ threadId, effects: result.effects, update: (current) => ({ threads: { ...current.threads, [threadId]: result.view } }) })
     if (event.type === 'session.moved' && event.data.sessionID === view.sessionId) void loadModels(event.data.location.directory)

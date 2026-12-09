@@ -201,6 +201,10 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const effects = createEffectsRunner({
     discord,
     allowed: (threadId) => copyGate.allowed(threadId),
+    stopRun: async (sessionId) => {
+      const result = await oc({ opencode }, 'session.interrupt', (client) => client.session.interrupt({ sessionID: sessionId, resume: false }))
+      if (result instanceof Error) return result
+    },
     // Fork: a Vocorum hub takes messages of any length, so replies are not split for Discord there.
     ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
