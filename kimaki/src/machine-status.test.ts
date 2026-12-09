@@ -8,7 +8,7 @@ import { expect, test } from 'vitest'
 
 import { createMachineStatus, tailLog } from './machine-status.ts'
 
-test('sampled only while the hub asks; the log tail is both bots\' logs by time, read only and masked', async () => {
+test('sampled only while the hub asks; the log tail is this bot\'s log, read only and masked', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'machine-'))
   const peer = fs.mkdtempSync(path.join(os.tmpdir(), 'machine-peer-'))
   const key = ['sk', 'ant', 'a'.repeat(32)].join('-')
@@ -61,13 +61,13 @@ test('sampled only while the hub asks; the log tail is both bots\' logs by time,
     await wait(300)
     const lines = taken.find((t) => t.url === 'PUT /hub/machines/log/r1')!.body.lines
     expect(lines.map((l: any) => [l.level, l.text.split('\n')[0]])).toEqual([
-      ['warn', '[Vocorum] [EVENTS] retry'],
-      ['info', '[Discord] [MAIN] discord side'],
-      ['error', expect.stringMatching(/^\[Vocorum\] \[MAIN\] token /)],
+      ['info', '[MAIN] first'],
+      ['warn', '[EVENTS] retry'],
+      ['error', expect.stringMatching(/^\[MAIN\] token /)],
     ])
     expect(JSON.stringify(lines)).not.toContain(key)
     expect(lines[2].text).toContain('\n    at cause chain line')
-    expect(lines[0].at).toBe(Date.parse('2026-12-09T10:00:02.000Z'))
+    expect(lines[1].at).toBe(Date.parse('2026-12-09T10:00:02.000Z'))
     expect(await tailLog(path.join(dir, 'missing.log'), 5)).toEqual([])
   } finally {
     stop()
