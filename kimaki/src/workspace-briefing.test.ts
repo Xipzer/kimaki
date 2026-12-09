@@ -1,4 +1,5 @@
 // Fork: Briefing on the Kimaki side (workspace-briefing.ts).
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -86,6 +87,34 @@ test('a picture too large is made smaller at the largest side that fits: 2400, t
     const b = await read(dir, 'huge.json', { title: 'H', sections: [{ title: 'S', items: [{ id: 'h', title: 'Huge', pictures: [{ path: 'shots/huge.png' }] }] }] })
     expect((b as Exclude<typeof b, Error | null>).sections[0]!.items[0]!.pictures).toEqual([{ src: `data:image/jpeg;base64,${Buffer.from('small-jpeg').toString('base64')}` }])
     expect(fs.readFileSync(path.join(dir, 'asked'), 'utf8').trim().split('\n')).toEqual(['2400x2400>', '2000x2000>'])
+  } finally {
+    process.env['PATH'] = before
+  }
+})
+
+const pillow = (() => {
+  try {
+    return spawnSync('python3', ['-c', 'import PIL'], { timeout: 10_000 }).status === 0
+  } catch {
+    return false
+  }
+})()
+test.skipIf(!pillow)('with no ImageMagick, Pillow makes a real oversized picture fit, at 2400 px on its long side', async () => {
+  const dir = folder()
+  // Noise does not compress: 3000x2000 of it is far over the limit as a PNG.
+  execFileSync('python3', ['-c', 'import os,sys\nfrom PIL import Image\nImage.frombytes("RGB",(3000,2000),os.urandom(3000*2000*3)).save(sys.argv[1])', path.join(dir, 'shots', 'noise.png')])
+  expect(fs.statSync(path.join(dir, 'shots', 'noise.png')).size).toBeGreaterThan(8 * 1024 * 1024)
+  const before = process.env['PATH']
+  process.env['PATH'] = '/usr/bin:/bin'
+  try {
+    const b = await read(dir, 'noise.json', { title: 'N', sections: [{ title: 'S', items: [{ id: 'n', title: 'Noise', pictures: [{ path: 'shots/noise.png' }] }] }] })
+    expect(b).not.toBeInstanceOf(Error)
+    const src = (b as Exclude<typeof b, Error | null>).sections[0]!.items[0]!.pictures[0]!.src
+    expect(src.startsWith('data:image/jpeg;base64,')).toBe(true)
+    const jpeg = Buffer.from(src.slice(23), 'base64')
+    // The JPEG's own size (SOF0 marker): the long side is as large as still fits.
+    const at = jpeg.indexOf(Buffer.from([0xff, 0xc0]))
+    expect([jpeg.readUInt16BE(at + 7), jpeg.readUInt16BE(at + 5)]).toEqual([2400, 1600])
   } finally {
     process.env['PATH'] = before
   }
