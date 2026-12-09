@@ -17,6 +17,7 @@ import path from 'node:path'
 
 import { oc, type Bot } from './bot.ts'
 import { createLogger } from './logger.ts'
+import { createKeySpend } from './key-spend.ts'
 import { loginState } from './login-keepalive.ts'
 
 const logger = createLogger('USAGE')
@@ -38,6 +39,8 @@ export type AccountUsage = {
   windows?: UsageWindow[]
   balance?: { amount: number; currency: string }
   extra?: { enabled: boolean; used: number | null; limit: number | null }
+  // An API key's spend in US dollars, counted from the runs (key-spend.ts).
+  spend?: { today: number; month: number }
   // Threads of this machine on this account: those whose last model is this provider's, and whether a run is going.
   threads?: Array<{ id: string; working: boolean }>
   // Kept out of the report: what a stable id is made from.
@@ -169,6 +172,7 @@ export function toWire(row: AccountUsage): Record<string, unknown> {
       resets_at: ms(window.resets_at) ?? null,
     })),
     ...(row.balance && { balance: { amount: row.balance.amount, unit: row.balance.currency } }),
+    ...(row.spend && { spend: row.spend }),
     ...(row.extra && { extra: defined({ enabled: row.extra.enabled, used: row.extra.used ?? undefined, limit: row.extra.limit ?? undefined }) }),
     ...(row.last_limited && { last_limited: defined({ at: ms(row.last_limited.at), until: ms(row.last_limited.until), limit: row.last_limited.limit, model: row.last_limited.model }) }),
     threads: row.threads ?? [],
@@ -213,6 +217,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
     }
   }
   let limited = readLimited()
+  const spend = createKeySpend({ dataDir: bot.dataDir, dbFile: bot.opencodeDbFile })
   // Counting tokens costs nothing, and Anthropic refuses it for a key with no credit left.
   async function keyHasCredit(key: string): Promise<boolean | null> {
     const response = await fetch('https://api.anthropic.com/v1/messages/count_tokens', {
@@ -236,6 +241,9 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
     const blocks: Block[] = isRecord(output) && Array.isArray(output['blocks']) ? output['blocks'].flatMap((block): Block[] => (isRecord(block) && typeof block['credentialID'] === 'string' && typeof block['until'] === 'number' ? [{ credentialID: block['credentialID'], modelID: String(block['modelID'] ?? '*'), until: block['until'], reason: String(block['reason'] ?? ''), ...(text(block['claim']) && { claim: text(block['claim'])! }) }] : []))
       : []
     const rows: AccountUsage[] = []
+    // What was answered since the last tick goes to the key each provider runs on now.
+    const activeKeys = new Map(credentials.filter((c) => c.active && c.value.type === 'key').map((c) => [c.integrationID, c.id] as const))
+    await spend.count(now, activeKeys)
     for (const credential of credentials) {
       if (!PROVIDERS.has(credential.integrationID)) continue
       const value = credential.value
@@ -251,7 +259,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
         }
         const state = blockState({ blocks, credentialID: credential.id, kind: 'key', now }) ?? { state: fields.state ?? ('ok' as const) }
         limited = noteLimited({ before: limited, id: credential.id, state, now })
-        rows.push({ ...base, ...(fields.checked_at && { checked_at: fields.checked_at }), kind: 'key', fingerprint: crypto.createHash('sha256').update(key).digest('hex'), label: `${credential.label} …${key.slice(-4)}`, ...state, ...(credential.active && { threads: providerThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
+        rows.push({ ...base, ...(fields.checked_at && { checked_at: fields.checked_at }), kind: 'key', ...((s) => (s ? { spend: s } : {}))(spend.spendOf(credential.id, now)), fingerprint: crypto.createHash('sha256').update(key).digest('hex'), label: `${credential.label} …${key.slice(-4)}`, ...state, ...(credential.active && { threads: providerThreads(bot.store.getState().threads, credential.integrationID) }), ...(limited[credential.id] && { last_limited: limited[credential.id] }) })
         continue
       }
       if (value.type !== 'oauth') continue
