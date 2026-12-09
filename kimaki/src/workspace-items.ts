@@ -24,10 +24,13 @@ import { z } from 'zod'
 
 import { oc, readMarker, type Bot } from './bot.ts'
 import { maskSecrets } from './board-mask.ts'
+import { copyAllowed } from './discord-copy.ts'
 import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
+import { decisionsPage } from './decisions.ts'
+import { decisionsMessage, decisionsTurn, forgetDecisions, postedDecisions, readQuestionnaire } from './workspace-decisions.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -39,7 +42,7 @@ export const itemInput = z
     sessionId: sessionId.optional(),
     threadId: z.string().regex(/^\d{1,20}$/).optional(),
     callerSessionId: sessionId.optional(),
-    kind: z.enum(['html', 'doc']).optional(),
+    kind: z.enum(['html', 'doc', 'decisions']).optional(),
     title: z.string().min(1).optional(),
     file: z.string().min(1).optional(),
     show: z.boolean().optional(),
@@ -73,6 +76,14 @@ const SCAN_PIECE = 4 * 1024 * 1024
 const SCAN_OVERLAP = 4096
 
 const refuse = (reason: string) => new ConfigError({ reason })
+
+// A .json item that is a questionnaire (or was said to be one), read for the hub (`inline` pictures) or for
+// Discord's copy (`count`): null when it is a plain document.
+function questionnaire(t: { directory: string }, input: ItemInput, file: { absolute: string; type: string }, pictures: 'inline' | 'count') {
+  if (input.kind === 'doc') return Promise.resolve(null)
+  if (file.type !== 'application/json') return Promise.resolve(input.kind === 'decisions' ? refuse('A questionnaire is a .json file.') : null)
+  return readQuestionnaire({ absolute: file.absolute, said: input.kind === 'decisions', pictures, resolve: (name) => resolveItemFile({ directory: t.directory, file: name }) })
+}
 
 // The file an agent named: a regular file whose real place is inside the session's folder or the
 // temp folder (so a link cannot lead out of them), with no hidden part in its path (those hold
@@ -224,9 +235,11 @@ async function press(bot: Bot, interaction: ButtonInteraction) {
   await interaction.deferUpdate().catch(() => undefined)
   const user = fields['user'] && typeof fields['user'] === 'object' ? (fields['user'] as Record<string, unknown>) : {}
   const data = fields['data'] === null || fields['data'] === undefined ? '' : ` ${JSON.stringify(fields['data'])}`
+  // A questionnaire's Send (workspace-decisions.ts): the person's answers, then the same as data.
+  const answers = name === 'decisions' ? decisionsTurn(fields['data']) : null
   const result = await send(
     bot,
-    { threadId: interaction.channelId, prompt: `Workspace ${item}: ${name}${data}`, ...(typeof user['id'] === 'string' && { user: [user['id']] }) },
+    { threadId: interaction.channelId, prompt: answers ?? `Workspace ${item}: ${name}${data}`, ...(typeof user['id'] === 'string' && { user: [user['id']] }) },
     { localOnly: true, ...(typeof user['name'] === 'string' && user['name'] && { username: user['name'] }) },
   )
   if (result instanceof Error) logger.warn(`action ${name} of item ${item} in thread ${interaction.channelId}`, result)
@@ -324,12 +337,17 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     if (input.file === undefined) return look()
     const file = await resolveItemFile({ directory: t.directory, file: input.file })
     if (file instanceof Error) return file
-    const kind = file.type === 'text/html' ? 'html' : 'doc'
+    const form = await questionnaire(t, input, file, 'inline')
+    if (form instanceof Error) return form
+    const kind = form ? 'decisions' : file.type === 'text/html' ? 'html' : 'doc'
     if (input.kind && input.kind !== kind) return refuse(kind === 'html' ? 'An .html file is a page: publish it as kind html.' : 'Kind html needs one self-contained .html file.')
     if (input.title && maskSecrets(input.title) !== input.title) return refuse('The title holds what looks like a secret. Change it and publish again.')
-    const { digest, secret } = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
+    const inspected = await inspectFile({ absolute: file.absolute, text: TEXT.test(file.type) })
     // Refused whole, never masked: a page must not silently differ from what was written.
-    if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
+    if (inspected.secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
+    // A questionnaire is sent as read, pictures and all: a changed picture is a new version too.
+    const body = form ? JSON.stringify(form) : null
+    const digest = body ? crypto.createHash('sha256').update(body).digest('hex') : inspected.digest
     const before = remembered(bot).get(key)
     const show = input.show === true || input.op === 'show'
     if (before && before.digest === digest && (input.title ?? before.title) === before.title) {
@@ -338,25 +356,32 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       // A hub from before the show route: the file is sent again with the request to look.
       if (!(looked instanceof Error)) return { ...looked, unchanged: true }
     }
-    const published = await answer(
-      await fetch(url, {
+    const put = async (as: string, type: string, sent: string | Blob) =>
+      fetch(url, {
         method: 'PUT',
         headers: {
           authorization: `Bot ${bot.token}`,
-          'content-type': file.type,
-          'x-ws-kind': kind,
+          'content-type': type,
+          'x-ws-kind': as,
           ...(input.title && { 'x-ws-title': encodeURIComponent(input.title) }),
           ...(show && { 'x-ws-show': '1' }),
         },
-        // Read from disk as it is sent: an item has no size limit.
-        body: await fs.openAsBlob(file.absolute),
+        body: sent,
         signal: AbortSignal.timeout(10 * 60_000),
-      }).catch((error: Error) => error),
-    )
+      }).catch((error: Error) => error)
+    // Read from disk as it is sent: an item has no size limit.
+    let response = await put(kind, body ? 'application/json' : file.type, body ?? (await fs.openAsBlob(file.absolute)))
+    // A hub from before Decisions takes no such kind: the same page, drawn here.
+    if (form && !(response instanceof Error) && response.status === 400) {
+      const said: unknown = await response.clone().json().catch(() => null)
+      const words = said && typeof said === 'object' ? String((said as Record<string, unknown>)['error'] ?? (said as Record<string, unknown>)['message'] ?? '') : ''
+      if (/x-ws-kind/i.test(words)) response = await put('html', 'text/html', decisionsPage(form, input.title ?? form.title ?? input.id))
+    }
+    const published = await answer(response)
     if (published instanceof Error) return published
     const v = typeof published['v'] === 'number' ? published['v'] : 0
     remember(bot, key, { digest, v, title: input.title ?? before?.title ?? null, at: Date.now() })
-    logger.log(`published item ${input.id} v${v} (${kind}, ${file.size} bytes) to thread ${t.threadId}`)
+    logger.log(`published item ${input.id} v${v} (${kind}, ${body?.length ?? file.size} bytes) to thread ${t.threadId}`)
     return { id: input.id, v, ...(show && { shown: true }), ...(typeof published['url'] === 'string' && { url: published['url'] }) }
   }
 
@@ -392,12 +417,15 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
     const key = `${t.threadId}/${input.id}`
     const all = postedItems(bot)
     const before = all.get(key)
+    // Where the hub's owner turned the Discord copy off, nothing new goes there (discord-copy.ts); a close still clears.
+    if (input.op !== 'close' && !copyAllowed(bot, t.threadId)) return { id: input.id, ...((input.v ?? before?.v) && { v: input.v ?? before?.v }) }
     try {
       const thread = await bot.discord.channels.fetch(t.threadId)
       if (!thread?.isThread()) return refuse('This session has no thread on Discord.')
       if (input.op === 'close') {
         if (before) await thread.messages.delete(before.message).catch((error: unknown) => (gone(error) ? null : Promise.reject(error)))
         if (all.delete(key)) keepPosted(bot)
+        forgetDecisions(bot.dataDir, key)
         return { id: input.id, closed: true }
       }
       if (input.op === 'site') {
@@ -423,6 +451,20 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       if (secret) return refuse('The file holds what looks like a secret (a key, token or password). Remove it and publish again.')
       if (before && before.digest === digest && before.title === title) return { id: input.id, v: before.v, unchanged: true }
       const v = input.v ?? (before?.v ?? 0) + 1
+      // A questionnaire: its text, with selects or a stepper to answer it here.
+      const form = await questionnaire(t, input, file, 'count')
+      if (form instanceof Error) return form
+      if (form) {
+        const body = { ...decisionsMessage({ item: input.id, title: title ?? form.title ?? input.id, v, form }), allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds as const }
+        const edited = before ? await thread.messages.edit(before.message, { ...body, attachments: [] }).catch((error: unknown) => (gone(error) ? null : Promise.reject(error))) : null
+        const message = edited ?? (await thread.send(body))
+        all.set(key, { message: message.id, digest, v, title })
+        keepPosted(bot)
+        postedDecisions(bot.dataDir, key, { form, v, message: message.id })
+        logger.log(`posted questionnaire ${input.id} v${v} in Discord thread ${t.threadId}`)
+        return { id: input.id, v }
+      }
+      forgetDecisions(bot.dataDir, key)
       const fits = file.size <= (DISCORD_FILE_MIB[thread.guild.premiumTier] ?? 10) * 1024 * 1024
       const body = {
         content: `Workspace · ${title ?? input.id} · v${v}${fits ? '' : ` · too large for Discord (${Math.ceil(file.size / 1024 / 1024)} MB), open it on Vocorum`}`.slice(0, 2000),

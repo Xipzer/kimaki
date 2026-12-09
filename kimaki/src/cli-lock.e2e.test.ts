@@ -335,7 +335,7 @@ test('CLI help documents the supported P7 commands', async () => {
         --data-dir <path>               Data directory (default: ~/.kimaki)
         -s, --session <id>              Session ID, Discord thread ID or thread URL (default: OPENCODE_SESSION_ID)
         --title <title>                 Title shown for the item (kept from the last version when left out)
-        --kind <kind>                   html (one self-contained page) or doc; taken from the file name when left out
+        --kind <kind>                   html (one self-contained page), doc or decisions (a questionnaire .json); taken from the file when left out
         --show                          With put: also ask the reader to look. It never opens anything by itself
         --port <port>                   site: the port the web app listens on, on this machine
         --path <path>                   site: the path to open first (default /)

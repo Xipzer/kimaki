@@ -311,3 +311,101 @@ test('fork: a Workspace item reaches the hub through the bot that is on it, and 
     fs.rmSync(peer, { recursive: true, force: true })
   }
 }, 90_000)
+
+test('fork: a questionnaire goes to the hub as decisions (as a page on an older hub), and Discord answers it with selects and Send', async () => {
+  const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
+  const taken: Array<{ kind: unknown; type: unknown; body: string }> = []
+  let version = 0
+  let old = false
+  let onHub: BotHandle = hub
+  const stand = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString()
+      const answer = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+      if (req.url === '/kimaki/workspace.copy') return void hub.features.items.copy(onHub, JSON.parse(body)).then((result) => (result instanceof Error ? answer(400, { error: result.message }) : answer(200, result)))
+      if (!req.url?.startsWith('/hub/workspace/')) return void answer(404, { message: 'Not found' })
+      taken.push({ kind: req.headers['x-ws-kind'], type: req.headers['content-type'], body })
+      if (old && req.headers['x-ws-kind'] === 'decisions') return void answer(400, { error: 'x-ws-kind must be one of html, doc, site' })
+      answer(200, req.method === 'DELETE' ? {} : { v: ++version })
+    })
+  })
+  await new Promise<void>((settle) => stand.listen(0, '127.0.0.1', settle))
+  const port = (stand.address() as { port: number }).port
+  onHub = { ...hub, hubGateway: `http://127.0.0.1:${port}` }
+  const peer = tempDataDir()
+  fs.mkdirSync(peer, { recursive: true })
+  fs.writeFileSync(path.join(peer, 'lock-token'), 'peer-token')
+  fs.writeFileSync(path.join(peer, 'lock-port'), String(port))
+  const peers = discord.peerDataDirs as string[]
+  const real = peers.splice(0, peers.length, peer)
+  const file = path.join(server.projectDirectory, 'needs.json')
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  fs.writeFileSync(path.join(server.projectDirectory, 'before.png'), Buffer.from(png, 'base64'))
+  const form = (title: string) => ({ id: 'today', title, items: [
+    { id: 'accent', title: 'Colour picker: OK to land?', pictures: [{ file: 'before.png' }], choices: [{ id: 'land', label: 'Looks right, land it', style: 'primary' }, { id: 'changes', label: 'I want changes' }] },
+    { id: 'model', title: 'Routines on Fable?', choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] },
+  ] })
+  const shown = async () => (await twin.discord.thread(discordThread).getMessages()).filter((message) => message.content?.startsWith('Workspace · Needs you · '))
+  try {
+    fs.writeFileSync(file, JSON.stringify(form('Needs you')))
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json' })).toMatchObject({ id: 'needs-you', v: 1 })
+    expect(taken[0]).toMatchObject({ kind: 'decisions', type: 'application/json' })
+    expect(JSON.parse(taken[0]!.body).items[0].pictures).toEqual([{ src: `data:image/png;base64,${png}` }])
+
+    const posted = await waitFor({ label: 'the questionnaire on Discord', check: async () => (await shown())[0] ?? null })
+    expect(posted.content).toContain('Pick one: Looks right, land it / I want changes')
+    const ids = (posted.components ?? []).map((row) => ('components' in row ? row.components.map((c) => ('custom_id' in c ? c.custom_id : '')) : []))
+    expect(ids).toEqual([['dec:pick:needs-you:0'], ['dec:pick:needs-you:1'], ['dec:send:needs-you']])
+
+    const user = twin.discord.thread(discordThread).user(TEST_USER_ID)
+    await user.selectMenu({ messageId: posted.id, customId: 'dec:pick:needs-you:0', values: ['land'] })
+    await user.selectMenu({ messageId: posted.id, customId: 'dec:pick:needs-you:1', values: ['__skip'] })
+    await user.clickButton({ messageId: posted.id, customId: 'dec:send:needs-you' })
+    await waitFor({ label: 'the answers as a turn', timeout: 15_000, check: async () => ((await twin.discord.thread(discordThread).text()).includes('Answers to Needs you (1 answered, 1 skipped)') ? true : null) })
+
+    // An older hub refuses the kind: the same questionnaire goes as the page that draws it.
+    old = true
+    fs.writeFileSync(file, JSON.stringify(form('Needs you')).replace('Routines on Fable?', 'Routines on Fable 5.2?'))
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', title: 'Needs you' })).toMatchObject({ id: 'needs-you', v: 2 })
+    expect(taken.slice(-2).map((call) => call.kind)).toEqual(['decisions', 'html'])
+    expect(taken.at(-1)!.body).toContain('data-vk-decisions')
+    await waitFor({ label: 'the message edited', check: async () => ((await shown())[0]?.content.includes('Routines on Fable 5.2?') ? true : null) })
+    expect(await shown()).toHaveLength(1)
+
+    expect(await discord.features.items.change(discord, { op: 'close', id: 'needs-you', sessionId })).toMatchObject({ closed: true })
+    await waitFor({ label: 'the message deleted', check: async () => ((await shown()).length === 0 ? true : null) })
+
+    // Five items, one only written: one Answer here button, stepped through in a message only the person sees.
+    old = false
+    const many = { id: 'many', title: 'Needs you', items: [
+      ...[1, 2, 3, 4].map((n) => ({ id: `q${n}`, title: `Question ${n}?`, choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] })),
+      { id: 'why', title: 'Why?', text: 'Say why' },
+    ] }
+    fs.writeFileSync(file, JSON.stringify(many))
+    expect(await discord.features.items.change(discord, { op: 'put', id: 'needs-you', sessionId, file: 'needs.json', kind: 'decisions' })).toMatchObject({ id: 'needs-you' })
+    const card = await waitFor({ label: 'the stepper card', check: async () => (await shown())[0] ?? null })
+    expect((card.components ?? []).map((row) => ('components' in row ? row.components.map((c) => ('custom_id' in c ? c.custom_id : '')) : []))).toEqual([['dec:step:needs-you:0']])
+    const thread = twin.discord.thread(discordThread)
+    const opened = await user.clickButton({ messageId: card.id, customId: 'dec:step:needs-you:0' })
+    await thread.waitForInteractionAck({ interactionId: opened.id, timeout: 10_000 })
+    const reply = await thread.getInteractionResponse(opened.id)
+    expect((JSON.parse(reply?.data ?? '{}') as { content?: string }).content).toContain('**1/5. Question 1?**')
+    const eph = await waitFor({ label: 'the step message', check: async () => (await thread.getInteractionResponse(opened.id))?.messageId ?? null })
+    const steps = [
+      user.selectMenu({ messageId: eph, customId: 'dec:spick:needs-you:0', values: ['yes'] }),
+    ]
+    for (const done of steps) await thread.waitForInteractionAck({ interactionId: (await done).id, timeout: 10_000 })
+    for (const customId of ['dec:next:needs-you:0', 'dec:skip:needs-you:1']) await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId })).id, timeout: 10_000 })
+    await thread.waitForInteractionAck({ interactionId: (await user.submitModal({ customId: 'dec:note:needs-you:4', messageId: eph, fields: [{ customId: 'text', value: 'Because it is late' }] })).id, timeout: 10_000 })
+    await thread.waitForInteractionAck({ interactionId: (await user.clickButton({ messageId: eph, customId: 'dec:send:needs-you' })).id, timeout: 10_000 })
+    await waitFor({ label: 'the stepped answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered, 1 skipped, 2 left open)') ? true : null) })
+    expect(await thread.text()).toContain('5. Why?: "Because it is late"')
+    expect(await discord.features.items.change(discord, { op: 'close', id: 'needs-you', sessionId })).toMatchObject({ closed: true })
+  } finally {
+    peers.splice(0, peers.length, ...real)
+    await new Promise((settle) => stand.close(settle))
+    fs.rmSync(peer, { recursive: true, force: true })
+  }
+}, 120_000)
