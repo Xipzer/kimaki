@@ -17,8 +17,26 @@ export function hasSecrets(): boolean {
   return known.size > 0
 }
 
+// Embedded pictures (data: URLs): a short value turns up in a megabyte of base64 by chance, and replacing it there
+// broke the picture. Their runs are left as they are.
+const DATA_URL = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]{64,}/g
+
 export function maskSecrets(text: string, values: ReadonlyMap<string, string> = known): string {
   if (values.size === 0 || !text) return text
+  if (text.length > 4096 && text.includes(';base64,')) {
+    let out = '', from = 0
+    DATA_URL.lastIndex = 0
+    for (let m = DATA_URL.exec(text); m; m = DATA_URL.exec(text)) {
+      out += maskValues(text.slice(from, m.index), values) + m[0]
+      from = m.index + m[0].length
+    }
+    return out + maskValues(text.slice(from), values)
+  }
+  return maskValues(text, values)
+}
+
+function maskValues(text: string, values: ReadonlyMap<string, string>): string {
+  if (!text) return text
   let out = text
   // Longest first: a value that contains another is replaced whole.
   for (const [value, name] of [...values].sort((a, b) => b[0].length - a[0].length)) {
