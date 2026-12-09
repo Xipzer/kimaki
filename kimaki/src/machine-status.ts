@@ -4,7 +4,7 @@
 //   hub ─ MACHINE_STATS {every_s} ─▶ while every_s > 0: PUT /hub/machines/stats every every_s seconds
 //                                     {cpu: [percent per core], mem: {used, total}, disk: {used, total}}
 //   hub ─ MACHINE_LOG {request, lines} ─▶ PUT /hub/machines/log/<request> {lines: [{at, level, text}]}, newest last,
-//                                        from both bots' logs on this machine, masked like everything sent
+//                                        from this bot's log, masked like everything sent
 // (the hub's terminal and machine contract)
 
 import fs from 'node:fs'
@@ -20,8 +20,8 @@ import { maskSecrets } from './secret-mask.ts'
 const logger = createLogger('MACHINE')
 
 const TAIL_BYTES = 512 * 1024
-// A sampler left on by a hub that went away stops by itself.
-export const MAX_SAMPLING_MS = 30 * 60_000
+// The hub says MACHINE_STATS again every 30 s while someone watches; a minute without it, sampling stops by itself.
+export const MAX_SAMPLING_MS = 60_000
 
 type Times = Array<{ idle: number; total: number }>
 const cpuTimes = (): Times => os.cpus().map(({ times: t }) => ({ idle: t.idle, total: t.user + t.nice + t.sys + t.idle + t.irq }))
@@ -86,6 +86,7 @@ export function createMachineStatus({ maxSamplingMs = MAX_SAMPLING_MS }: { maxSa
       let timer: ReturnType<typeof setInterval> | undefined
       let until = 0
       let last: Times | null = null
+      let pace = 0
       const stopSampling = () => {
         clearInterval(timer)
         timer = undefined
@@ -107,9 +108,12 @@ export function createMachineStatus({ maxSamplingMs = MAX_SAMPLING_MS }: { maxSa
         if (!d) return
         if (packet.t === 'MACHINE_STATS') {
           const every = Number(d['every_s'])
-          stopSampling()
-          if (!Number.isFinite(every) || every <= 0) return
+          if (!Number.isFinite(every) || every <= 0) return stopSampling()
           until = Date.now() + maxSamplingMs
+          // Said again while sampling at that pace: only the guard moves on.
+          if (timer && every === pace) return
+          stopSampling()
+          pace = every
           last = cpuTimes()
           timer = setInterval(() => void tick(), Math.max(1, every) * 1000)
           timer.unref()
@@ -118,12 +122,8 @@ export function createMachineStatus({ maxSamplingMs = MAX_SAMPLING_MS }: { maxSa
           const request = d['request']
           const count = Math.min(1000, Math.max(1, Number(d['lines']) || 200))
           void (async () => {
-            // Both bots of this machine, by time: the Discord bot's beside this one's.
-            const logs = await Promise.all([
-              tailLog(path.join(bot.dataDir, 'kimaki.log'), count, bot.peerDataDirs.length ? '[Vocorum] ' : ''),
-              ...bot.peerDataDirs.map((dir) => tailLog(path.join(dir, 'kimaki.log'), count, '[Discord] ')),
-            ])
-            const lines = logs.flat().sort((a, b) => a.at - b.at).slice(-count)
+            // This (hub-side) bot's own log, as the hub's contract has it for now.
+            const lines = await tailLog(path.join(bot.dataDir, 'kimaki.log'), count)
             const failed = await put(`/hub/machines/log/${request}`, { lines })
             if (failed !== null) logger.warn(`log tail not taken: ${failed}`)
           })()
