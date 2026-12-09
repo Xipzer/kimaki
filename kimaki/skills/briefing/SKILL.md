@@ -1,0 +1,109 @@
+---
+name: briefing
+description: Only for Kimaki Discord sessions and their Vocorum peers. Put a Briefing beside this thread: one page that tells the person where things stand (what landed, what failed, what is waiting, what happens next, with pictures) and asks everything you need from them, which they answer in place and send once. Use instead of several questions in a row, a status report with choices, a batch of screens to approve or a "which do you want". Not for a single yes/no (use kimaki buttons) or a document to keep (put it in the Workspace as a file).
+---
+# Briefing
+
+A Briefing gathers what the person needs from you in one place, so nothing gets lost and they
+answer everything in one sitting. It reports and asks at once. In Vocorum it opens beside the
+thread; the person picks, ticks, writes or skips on each item, then sends everything with one
+button, and you get every answer as one turn.
+
+## When
+- Two or more decisions for the person, or one decision that needs pictures or context.
+- A status or "what is outstanding" request, even with no decision in it.
+- Screens they must approve before something ships.
+- After a long run or an outage: what happened, what landed, what failed.
+
+A single yes or no with no context: `kimaki buttons`.
+
+## Sections, in this order (leave out empty ones)
+1. **Needs you** (hint: "clear these and nothing waits on you"): every item that needs an answer,
+   easiest first. The answers bar sits right under it.
+2. **Fixed and live**: what reached the person, with before and after pictures.
+3. **Built, waiting to land**: with before and after, and who lands it.
+4. **Bugs** they reported: what was reproduced, the cause, where the fix lives.
+5. **Reported, not built yet**.
+6. **Backlog or audit** findings, with numbers.
+7. **What happens next, by itself**: the `timeline`, a few times and events.
+
+Above the sections: 2 to 4 stat tiles (numbers the person cares about), then at most one or two
+callouts for what is NOT done or not verified. Never hide a failure below the fold.
+
+## Each item
+- **Title**: numbered in Needs you ("1. Colour picker: OK to ship?"), a plain sentence elsewhere.
+- **Badge**: its state in two or three words (`screens first`, `your pick`, `needs your hands`,
+  `live`, `built, landing`, `reproduced`, `not built`). Tone `accent` to ask, `ok` done, `warn`
+  waiting or in progress, `bad` broken or not built.
+- **Text**: one or two short paragraphs or bold-led bullets: what it is, what changes for the
+  person, the trade-off. Plain words; no ids, hashes or jargon.
+- **Pictures**: before and after as a `pair` (before on the left), every picture with a caption
+  saying what to look at. Phone screenshots are drawn narrow by themselves.
+- **Answer** (Needs you only): `choices` (mark the recommended or go option `primary`; it is
+  green), `multi` for "tick all that apply", `free` for words. Every item can be skipped; one left
+  untouched is sent as open. Recommend in the text; never pre-select.
+
+## Publish it
+Write the Briefing as JSON and publish it with the Workspace tool:
+
+```
+kimaki_workspace({op:"put", id:"status", file:"briefing.json", title:"Where things stand", show:true})
+```
+
+```json
+{
+  "title": "Checkout: where things stand",
+  "subtitle": "Tap a picture to enlarge. Answer, change or skip each item, then send once.",
+  "stats": [{"value": "14", "label": "changes since the last release"}, {"value": "2", "label": "bugs open", "note": "1 reproduced"}],
+  "callouts": [{"tone": "warn", "title": "Not verified yet", "text": "The payment step was tested on desktop only."}],
+  "sections": [
+    {"title": "Needs you", "hint": "clear these and nothing waits on you", "items": [
+      {"id": "new-button", "title": "1. New checkout button: OK to ship?", "badge": "screens first",
+       "text": ["The button sits under the total and stays in view while scrolling."],
+       "choices": [{"label": "Looks right, ship it", "primary": true}, {"label": "I want changes"}],
+       "pairs": [[{"path": "shots/before.png", "caption": "Before"}, {"path": "shots/after.png", "caption": "After"}]]},
+      {"id": "methods", "title": "2. Which payment methods should show first?", "multi": ["Card", "PayPal", "Apple Pay"], "free": true, "free_hint": "Anything else?"}
+    ]},
+    {"title": "Fixed and live", "items": [
+      {"id": "totals", "title": "Totals round correctly", "badge": "live", "tone": "ok", "text": ["Prices with three decimals now round to the cent."]}
+    ]}
+  ],
+  "timeline": [{"when": "Tonight", "what": "The release with these fixes goes out"}]
+}
+```
+
+- `id` is stable: publishing the same id again is the next version. One Briefing at a time per
+  thread; a new round is the next version, or a new id. Only the newest version can send.
+- Pictures: `path` names an image in the session or temp folder; it is put inside the page for
+  you (large ones are made smaller). Text and bullets may use `<b>`, `<i>` and `<code>`; anything
+  else shows as typed.
+- Fields: `title`, `subtitle`, `stats [{value, label, note}]`, `callouts [{tone, title, text}]`,
+  `sections [{title, hint, items}]` (`submit_here: true` puts the answers bar under another
+  section), `timeline [{when, what}]`. Item: `id`, `title`, `badge`, `tone`, `text [..]`,
+  `bullets [..]`, `choices [{label, primary}]`, `multi [labels]`, `free`, `free_hint`,
+  `pairs [[{path, caption}, {path, caption}]]`, `pictures [{path, caption}]`. An unknown field or
+  a mistake is refused with the reason: fix it and publish again.
+- Everything the person may want is on the page: never "see my earlier message".
+- In the chat, say in one or two lines what the Briefing holds and that it is beside the thread.
+  Do not repeat its content there.
+
+## The answers
+They arrive as one turn: a line per item in words, then
+
+```
+Workspace status: answers {"answers":[{"id":"new-button","title":"1. New checkout button: OK to ship?","state":"answered","answer":"Looks right, ship it"},{"id":"methods","title":"2. Which payment methods should show first?","state":"open","answer":null}]}
+```
+
+`state` is `answered`, `skipped` or `open`; `answer` joins the choice, the ticked boxes and the
+words with " | ". Act on every item, then reply with a short table: item, their answer, what
+happens now. A changed answer from a newer version says what it was before.
+
+## Without a Vocorum Workspace
+If `kimaki_workspace` says this thread has no Workspace (a chat with no Vocorum hub), ask in the
+chat instead, so nothing is lost:
+- Send the report part as one short message: the stat line, what is not done, then each section
+  as a few bullets.
+- Ask each decision with `kimaki buttons` (one call per decision, up to three short options, the
+  go option `:green`), easiest first, and wait for each click before the next.
+- For "tick all that apply" or a written answer, ask in plain text with the options numbered, and
+  accept a reply like "1, 3" or their own words.

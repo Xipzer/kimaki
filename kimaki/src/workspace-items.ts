@@ -29,7 +29,6 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
-import { briefingPage } from './briefing.ts'
 import { briefingMessage, briefingTurn, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
 
 const logger = createLogger('WORKSPACE')
@@ -76,6 +75,9 @@ const SCAN_PIECE = 4 * 1024 * 1024
 const SCAN_OVERLAP = 4096
 
 const refuse = (reason: string) => new ConfigError({ reason })
+// What a Briefing put says where it cannot be drawn: the briefing skill then asks in the chat.
+export const NO_WORKSPACE = 'This thread has no Vocorum Workspace: ask in the chat (see the briefing skill).'
+export const NO_BRIEFING_HUB = 'This Vocorum hub has no Briefing yet: ask in the chat (see the briefing skill).'
 
 // A .json item that is a Briefing (or was said to be one), read for the hub (`inline` pictures) or for Discord's
 // copy (`count`): null when it is a plain document. A picture it names is an image file in the session or temp
@@ -378,11 +380,12 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       }).catch((error: Error) => error)
     // Read from disk as it is sent: an item has no size limit.
     let response = await put(kind, body ? 'application/json' : file.type, body ?? (await fs.openAsBlob(file.absolute)))
-    // A hub from before Briefings takes no such kind: the same page, drawn here.
+    // A hub from before Briefings takes no such kind. No page instead: an older hub has no kit v2 to draw one,
+    // so the agent asks in the chat (the briefing skill says how).
     if (form && !(response instanceof Error) && response.status === 400) {
       const said: unknown = await response.clone().json().catch(() => null)
       const words = said && typeof said === 'object' ? String((said as Record<string, unknown>)['error'] ?? (said as Record<string, unknown>)['message'] ?? '') : ''
-      if (/x-ws-kind/i.test(words)) response = await put('html', 'text/html', briefingPage(form, input.title ?? form.title))
+      if (/x-ws-kind/i.test(words)) return refuse(NO_BRIEFING_HUB)
     }
     const published = await answer(response)
     if (published instanceof Error) return published
@@ -602,7 +605,12 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
       }
       return done
     }
-    if (bot.peerDataDirs.length === 0) return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
+    if (bot.peerDataDirs.length === 0) {
+      const file = input.file !== undefined && input.op !== 'close' ? await resolveItemFile({ directory: t.directory, file: input.file }) : null
+      const briefing = file && !(file instanceof Error) ? await questionnaire(t, input, file, 'count') : null
+      if (input.kind === 'briefing' || (briefing && !(briefing instanceof Error))) return refuse(NO_WORKSPACE)
+      return refuse('Workspace items need a Vocorum hub: this session is only on Discord.')
+    }
     let receipt: ItemReceipt | null = null
     let failure = 'The Kimaki on the hub is unavailable. Retry later.'
     for (const dir of bot.peerDataDirs) {
