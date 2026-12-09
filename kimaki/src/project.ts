@@ -86,8 +86,23 @@ async function ensureCategory({
     .catch((e) => new DbError({ operation: 'read guild_categories', cause: e }))
   if (stored instanceof Error) return stored
   const categories = channels.filter((channel) => channel.type === ChannelType.GuildCategory)
+  // Fork: with no category stored (a data folder new to this guild), the one that already holds most of this
+  // bot's project channels here is this machine's, whatever the hostname says. A project add without
+  // --machine-name made a second category ("Kimaki <hostname>") beside the one the machine had used for months.
+  const mapped = await db.query.channel_directories
+    .findMany({ where: { guild_id: guildId, channel_type: 'text' } })
+    .catch((e) => new DbError({ operation: 'read channel_directories', cause: e }))
+  if (mapped instanceof Error) return mapped
+  const ours = new Set(mapped.map((row) => row.channel_id))
+  const holding = new Map<string, number>()
+  for (const channel of channels) {
+    const parent = 'parent_id' in channel ? channel.parent_id : null
+    if (ours.has(channel.id) && parent) holding.set(parent, (holding.get(parent) ?? 0) + 1)
+  }
+  const usual = [...holding].sort((a, b) => b[1] - a[1]).find(([id]) => categories.some((channel) => channel.id === id))?.[0]
   const existing =
     categories.find((channel) => channel.id === stored?.category_id) ??
+    categories.find((channel) => channel.id === usual) ??
     categories.find((channel) => channel.name === name)
   const categoryId = await (async () => {
     if (existing) return existing.id
