@@ -74,6 +74,10 @@ test('embedded pictures are not scanned for secrets: a key-like run inside base6
   // A run cut by a piece boundary: the next piece starts inside it.
   expect(scannable(`${'A'.repeat(300)}${key}${'B'.repeat(300)}" alt="x">`, true).text).toBe('" alt="x">')
   expect(scannable(`${key} rest`).text).toBe(`${key} rest`)
+  // As the hub: a bare base64 run of 1 KB or more with + or / is data; a base64url run (no + or /) is still read.
+  expect(scannable(`x = "${'Ab+/'.repeat(200)}${key}${'Ab+/'.repeat(200)}"`).text).toBe('x = ""')
+  const url = `${'A_b-'.repeat(200)}${key}${'A_b-'.repeat(200)}`
+  expect(scannable(`x = "${url}"`).text).toBe(`x = "${url}"`)
   expect(scannable(`<img src="data:image/png;base64,${'A'.repeat(10)}`).open).toBe(32)
   // A picture larger than a scan piece, with a key-like run past the first piece.
   const huge = `<img src="data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}${key}${'A'.repeat(1000)}">`
