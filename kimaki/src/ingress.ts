@@ -417,7 +417,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   // The transcription is not visible anywhere else.
   if (voice && (thread || coordinator) && route.kind !== 'shell' && route.kind !== 'command' && route.kind !== 'skill') {
     // A long transcript continues in more messages after the reply.
-    for (const [index, payload] of echoPayloads(formatEcho({ username: author.username, text: route.text })).entries()) {
+    for (const [index, payload] of echoPayloads(formatEcho({ username: author.username, text: route.text }), bot.textLimit).entries()) {
       const options = { ...payload, allowedMentions: { parse: [] }, flags: ('flags' in payload ? payload.flags : 0) | SILENT_MESSAGE_FLAGS }
       if (index === 0) await message.reply(options)
       else if (channel.isSendable()) await channel.send(options)

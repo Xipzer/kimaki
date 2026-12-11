@@ -155,10 +155,11 @@ export function formatEcho(input: { username: string | null; text: string }): st
   return subtext(echoLine(input))
 }
 
-// A long echo (formatEcho) as several messages, split like model markdown.
+// A long echo (formatEcho) as several messages, split like model markdown at the transport's limit
+// (a Vocorum hub takes it whole, so one echo stays one message there and folds as one).
 // Each piece gets its `-# ` again: a line cut at a word break would lose it.
-export function echoPayloads(echo: string): DiscordPayload[] {
-  return markdownPayloads(echo).map((payload) => ('content' in payload ? { content: subtext(payload.content.trim()) } : payload))
+export function echoPayloads(echo: string, limit = DISCORD_TEXT_LIMIT): DiscordPayload[] {
+  return markdownPayloads(echo, limit).map((payload) => ('content' in payload ? { content: subtext(payload.content.trim()) } : payload))
 }
 
 // A slash command reply stands in for the user message: one Discord message, long text is cut.
