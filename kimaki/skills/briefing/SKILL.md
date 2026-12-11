@@ -1,6 +1,6 @@
 ---
 name: briefing
-description: Only for Kimaki Discord sessions and their Vocorum peers. Put a Briefing beside this thread: one page that tells the person where things stand (what landed, what failed, what is waiting, what happens next, with pictures) and asks everything you need from them, which they answer in place and send once. Use instead of several questions in a row, a status report with choices, a batch of screens to approve or a "which do you want". Not for a single yes/no (use kimaki buttons) or a document to keep (put it in the Workspace as a file).
+description: Only for Kimaki Discord sessions and their Vocorum peers. Put a Briefing beside this thread: one page that tells the person where things stand (what landed, what failed, what is waiting, what happens next, with pictures) and asks everything you need from them, which they answer in place and send once. Use when the person benefits from several workstreams or decisions brought together in one place: several questions, a batch of screens to approve, a round-up across several lines of work. One agent answering one question or reporting its own status answers in the chat. Not for a single yes/no (use kimaki buttons) or a document to keep (put it in the Workspace as a file).
 ---
 # Briefing
 
@@ -20,10 +20,13 @@ beside it: the answers and the picture viewer still work. Reuse what the kit has
 own, and keep the look the kit's.
 
 ## When
+The trigger is bringing things together: the person benefits from several lines of work or
+decisions gathered in one place. One request, one agent's own status or a single number is not a
+trigger; answer those in the chat.
 - Two or more decisions for the person, or one decision that needs pictures or context.
-- A status or "what is outstanding" request, even with no decision in it.
 - Screens they must approve before something ships.
-- After a long run or an outage: what happened, what landed, what failed.
+- A round-up across several lines of work, or after an outage: what happened, what landed, what
+  failed.
 
 A single yes or no with no context: `kimaki buttons`.
 
