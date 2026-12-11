@@ -412,7 +412,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       thread.prompts.delete(effect.key)
       // No ack here to edit: show the prompt itself where it starts running.
       if (ids.length === 0 && effect.fallback) {
-        for (const payload of echoPayloads(effect.fallback)) await post({ threadId, options: payload, notify: false, mentions: false })
+        for (const payload of echoPayloads(effect.fallback, textLimit)) await post({ threadId, options: payload, notify: false, mentions: false })
         await refreshTyping(threadId)
         return
       }
@@ -488,7 +488,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
         if (!effect.text) continue // A captionless upload has no text-only fallback.
         // Fork (mirror.ts): the echo of a prompt typed on the other chat follows its edits and deletes.
         const ids: string[] = []
-        for (const payload of echoPayloads(effect.text)) {
+        for (const payload of echoPayloads(effect.text, textLimit)) {
           const id = await post({ threadId, options: payload, notify: false, mentions: false })
           if (id) ids.push(id)
         }
@@ -504,7 +504,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       // A line over the limit (a long prompt echo) is split like model markdown.
       if (text.length > textLimit) {
         await flush()
-        for (const payload of echo ? echoPayloads(text) : markdownPayloads(text, textLimit)) {
+        for (const payload of echo ? echoPayloads(text, textLimit) : markdownPayloads(text, textLimit)) {
           if (!live()) return drop(batch.slice(index + 1))
           await post({ threadId, options: payload, notify, mentions })
         }
@@ -558,7 +558,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
         echoes.delete(messageId)
         return true
       }
-      const payload = echoPayloads(formatEcho({ username: echo.label, text }))[0]
+      const payload = echoPayloads(formatEcho({ username: echo.label, text }), textLimit)[0]
       await channel.messages.edit(first, { content: payload && 'content' in payload ? payload.content : '' }).catch((e: Error) => logger.warn(`edit echo ${first}`, e))
       for (const id of rest) await channel.messages.delete(id).catch(() => undefined)
       echo.ids = [first]

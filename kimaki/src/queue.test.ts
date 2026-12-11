@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { inputFields, formatEcho } from './queue.ts'
+import { echoPayloads, inputFields, formatEcho } from './queue.ts'
 import { markdownPayloads } from './markdown/components.ts'
 
 test('echo puts block markdown on the line below the prefix', () => {
@@ -83,4 +83,16 @@ test('fork: the echo of a queued prompt from the other chat carries a plain copy
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(echo.mirror.messageId).toBe('1578000000000000001')
   expect(echo.mirror.files).toEqual([])
+})
+
+test('fork: a long echo is one message on a Vocorum hub (it folds as one) and is split only for Discord', async () => {
+  const { HUB_TEXT_LIMIT } = await import('./bot.ts')
+  const echo = formatEcho({ username: 'xipz', text: 'And that was the whole voice note. '.repeat(120) })
+  expect(echo.length).toBeGreaterThan(2000)
+  const discord = echoPayloads(echo)
+  expect(discord.length).toBeGreaterThan(1)
+  for (const payload of discord) expect('content' in payload && payload.content.startsWith('-# ')).toBe(true)
+  const hub = echoPayloads(echo, HUB_TEXT_LIMIT)
+  expect(hub).toHaveLength(1)
+  expect('content' in hub[0]! && hub[0].content.startsWith('-# » **xipz:**')).toBe(true)
 })
