@@ -94,7 +94,37 @@ export class NoAudioError extends errore.createTaggedError({
   message: 'The voice message has no sound in it ($bytes bytes). Check the microphone and record it again.',
 }) {}
 
+// Fork: the download holds fewer bytes than the message states. A hub serves a file damaged on its disk
+// (the machine went down mid-write) as a 200 with no bytes; no transcriber can do anything with that.
+export class VoiceNoteIncompleteError extends errore.createTaggedError({
+  name: 'VoiceNoteIncompleteError',
+  message: 'The voice note arrived $state; please send it again',
+}) {}
+
 const WEBM_MAGIC = Buffer.from('1a45dfa3', 'hex')
+
+// Fork: what the person reads when a voice note fails, in plain words. A backend's own answer (often
+// JSON) and the address it was asked at stay in the log.
+export function voiceFailureText(error: Error): string {
+  if (error instanceof TranscriptionApiError) {
+    const status = Number(error.status)
+    if (status === 401 || status === 403) return `The transcription service refused the sign-in (HTTP ${status}). Check the key with /transcription-key.`
+    if (status === 413) return 'The voice note is too large for the transcription service. Send a shorter one.'
+    if (status === 429) return 'The transcription service is busy (rate limit). Try again in a minute.'
+    if (status >= 500) return `The transcription service is not working right now (HTTP ${status}). Try again shortly.`
+    if (status >= 400) return `The transcription service could not read this voice note (HTTP ${status}). Please record it again.`
+    return 'The transcription service failed. Try again.'
+  }
+  if (error instanceof TranscriptionError) {
+    const reason = String(error.reason)
+    const late = reason.match(/no answer within [\d.]+ minutes/)?.[0]
+    if (late) return `Transcription was stopped: ${late}. Try again.`
+    if (/not reachable|request to .* failed|reading the response failed/.test(reason)) return 'The transcription service could not be reached. Try again shortly.'
+    if (/decoder|produced no audio|unsupported audio type/.test(reason)) return 'The voice note could not be decoded. Please record it again.'
+    return 'The voice note could not be transcribed. Try again.'
+  }
+  return error.message
+}
 
 type TranscriptionFailure = TranscriptionError | TranscriptionApiError | TranscriptionBlockedError | EmptyTranscriptionError
 
