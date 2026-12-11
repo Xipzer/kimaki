@@ -199,7 +199,8 @@ async function voiceRoute(
   { message, attachment, directory, inSession, onRetry }: { message: Message; attachment: Attachment; directory: string; inSession: boolean; onRetry: (text: string) => void },
 ): Promise<Error | { route: Route; voiceNote: VoiceNote }> {
   let audio = await downloadWithRetry(attachment.url)
-  if (audio instanceof Error) return audio
+  // A hub answers 404 for a file that holds fewer bytes than its row: the same thing as a short download.
+  if (audio instanceof Error) return /\(HTTP 4(04|10)\)/.test(audio.message) ? new VoiceNoteIncompleteError({ state: 'incomplete', cause: audio }) : audio
   // Fork: fewer bytes than the message states (or none) is not the voice note. One more try, then say so:
   // sending it on gets the person a backend's error about a file they never saw.
   const whole = (bytes: Buffer) => bytes.length > 0 && !(attachment.size > 0 && bytes.length < attachment.size)
