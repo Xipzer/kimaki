@@ -2015,7 +2015,10 @@ export class ScopedUserActor {
     url = 'https://fake-cdn.discord.test/voice-message.ogg',
     contentType = 'audio/ogg',
     filename = 'voice-message.ogg',
-  }: { content?: string; url?: string; contentType?: string; filename?: string } = {}) {
+    size,
+  }: { content?: string; url?: string; contentType?: string; filename?: string; size?: number } = {}) {
+    // Discord states the file's real size: for a data: URL that is its decoded length.
+    const data = url.match(/^data:[^,]*;base64,(.*)$/s)?.[1]
     return this.sendMessage({
       content: content ?? '',
       attachments: [
@@ -2023,7 +2026,7 @@ export class ScopedUserActor {
           id: generateSnowflake(),
           filename,
           content_type: contentType,
-          size: 1024,
+          size: size ?? (data === undefined ? 1024 : Buffer.from(data, 'base64').length),
           url,
           proxy_url: url,
         },

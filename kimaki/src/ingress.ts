@@ -50,7 +50,7 @@ import { REMOTE_PROMPT_FILE, REMOTE_RESULT_PREFIX, REMOTE_SEND_PREFIX } from './
 import { echoPayloads, formatEcho, queuedItemFor } from './queue.ts'
 import { parseTextMessage, type Route } from './routes.ts'
 import { primaryAgents, startCoordinator, startSession } from './sessions.ts'
-import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceMediaType, type AttachmentLike } from './voice.ts'
+import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceFailureText, voiceMediaType, VoiceNoteIncompleteError, type AttachmentLike } from './voice.ts'
 import { attachmentName, type VoiceNote } from './voice-note.ts'
 import { createDeliveries, withDelivery } from './delivery.ts'
 import { isPost, routePostReply } from './post-relay.ts'
@@ -198,8 +198,17 @@ async function voiceRoute(
   bot: Bot,
   { message, attachment, directory, inSession, onRetry }: { message: Message; attachment: Attachment; directory: string; inSession: boolean; onRetry: (text: string) => void },
 ): Promise<Error | { route: Route; voiceNote: VoiceNote }> {
-  const audio = await downloadWithRetry(attachment.url)
+  let audio = await downloadWithRetry(attachment.url)
   if (audio instanceof Error) return audio
+  // Fork: fewer bytes than the message states (or none) is not the voice note. One more try, then say so:
+  // sending it on gets the person a backend's error about a file they never saw.
+  const whole = (bytes: Buffer) => bytes.length > 0 && !(attachment.size > 0 && bytes.length < attachment.size)
+  if (!whole(audio)) {
+    logger.warn(`voice message ${message.id}: ${audio.length} of ${attachment.size} bytes arrived, downloading again`)
+    const again = await downloadWithRetry(attachment.url)
+    if (!(again instanceof Error)) audio = again
+    if (!whole(audio)) return new VoiceNoteIncompleteError({ state: audio.length === 0 ? 'empty' : 'incomplete' })
+  }
   const agents = await primaryAgents(bot, directory)
   if (agents instanceof Error) return agents
   const contentType = voiceMediaType(attachment)
@@ -251,7 +260,7 @@ function voiceStatus(message: Message, initial: Message | null) {
     retrying: (text: string) => put({ content: asSubtext(text), failed: false }),
     failed: (error: Error) => {
       logger.error(`voice message ${message.id} failed`, error)
-      return put({ content: formatError(error.message), failed: true })
+      return put({ content: formatError(voiceFailureText(error)), failed: true })
     },
     clear: () =>
       step(async (status) => {
