@@ -6,6 +6,7 @@
 
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { DeterministicMatcher } from 'opencode-deterministic-provider'
@@ -281,5 +282,16 @@ test('fork: a voice note that arrives empty or short is never sent to a transcri
   await user.sendVoiceMessage({ url: `data:audio/ogg;base64,${ogg.subarray(0, 200).toString('base64')}`, size: ogg.length })
   const short = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('arrived incomplete') })
   expect(short.content).toBe('-# ✗ The voice note arrived incomplete; please send it again')
+  // A hub that knows the file is damaged answers 404: the same plain words, and still no transcriber.
+  const gone = http.createServer((_request, response) => response.writeHead(404).end())
+  await new Promise<void>((resolve) => gone.listen(0, '127.0.0.1', resolve))
+  try {
+    const failed = await user.sendVoiceMessage({ url: `http://127.0.0.1:${(gone.address() as { port: number }).port}/attachments/1/2/voice.ogg` })
+    const missing = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('arrived incomplete') && message.id !== short.id })
+    expect(missing.content).toBe('-# ✗ The voice note arrived incomplete; please send it again')
+    expect(JSON.stringify(missing.components)).toContain(`voice_retry:${failed.id}`)
+  } finally {
+    gone.close()
+  }
   expect(whisper.requests.length + openai.requests.length + chatgpt.requests.length).toBe(before)
 })
