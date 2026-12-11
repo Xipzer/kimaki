@@ -9,7 +9,7 @@ import { send } from './prompt.ts'
 import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForBotMessageContaining, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const reply = (marker: string, text: string): DeterministicMatcher => ({ id: marker, priority: 50, when: { latestUserTextIncludes: marker }, then: { parts: textParts(text) } })
-const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok')]
+const matchers = [slowTextMatcher({ marker: 'slow-marker', text: 'slow-done', delayMs: 4_000 }), reply('apple-marker', 'apple ok'), reply('pear-marker', 'pear ok'), { id: 'merged', priority: 70, when: { latestUserTextRegex: '^2 queued messages, merged into one' }, then: { parts: textParts('merged ok') } }]
 
 type Call = { method: string; path: string; body: any }
 const calls: Call[] = []
@@ -95,6 +95,30 @@ test('hello, then the queue as it changes, and the queue buttons', async () => {
   const seqs = reports(thread).map((b) => b.seq)
   expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
   expect(new Set(seqs).size).toBe(seqs.length)
+})
+
+test('fork (queue-merge.ts): a merge reports where each part went and the merged item lists its parts; Discord shows one line', async () => {
+  await twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Merge slow-marker' })
+  const thread = (await twin.discord.channel(twin.channelId).waitForThread({ timeout: 8_000, predicate: (t) => t.name?.includes('Merge') ?? false })).id
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread, text: '*using ' })
+  const user = twin.discord.thread(thread).user(TEST_USER_ID)
+  const fig = await user.sendMessage({ content: 'fig-part [queue]' })
+  const plum = await user.sendMessage({ content: 'plum-part [queue]' })
+  await waitReport(thread, 'both queued', (b) => b.items.length === 2)
+  const result = await bot.features.queueMerge.merge(bot, thread)
+  if (result instanceof Error) throw result
+  expect(result.merged).toBe(2)
+  const merged = await waitReport(thread, 'merged item', (b) => b.items.some((i: any) => i.parts))
+  const item = merged.items.find((i: any) => i.parts)
+  expect(item.id).toMatch(/^msg_merged_\d+$/)
+  expect(item.parts.map((p: any) => [p.id, p.messageId, p.text])).toEqual([[`m${fig.id}`, fig.id, 'fig-part [queue]'], [`m${plum.id}`, plum.id, 'plum-part [queue]']])
+  expect(item.parts[0].from).toMatchObject({ name: 'tommy' })
+  const left = reports(thread).flatMap((b) => b.left).filter((l: any) => l.id === `m${fig.id}` || l.id === `m${plum.id}`)
+  expect(left).toEqual([{ id: `m${fig.id}`, outcome: 'delivered', mergedInto: item.id, messageId: fig.id }, { id: `m${plum.id}`, outcome: 'delivered', mergedInto: item.id, messageId: plum.id }])
+  await waitForBotMessageContaining({ discord: twin.discord, threadId: thread, text: 'merged ok' })
+  const text = await twin.discord.thread(thread).text()
+  expect(text).toContain('Merged 2 queued messages')
+  expect(text).not.toMatch(/\*\*tommy\*\* \d\d:\d\d: fig-part/)
 })
 
 test('fork (jobs.ts): a hub with the jobs feature gets every change of a live job, with the card message, and its removal', async () => {

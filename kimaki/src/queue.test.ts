@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { echoPayloads, inputFields, formatEcho } from './queue.ts'
+import { echoPayloads, hubEcho, inputFields, formatEcho } from './queue.ts'
 import { markdownPayloads } from './markdown/components.ts'
 
 test('echo puts block markdown on the line below the prefix', () => {
@@ -95,4 +95,14 @@ test('fork: a long echo is one message on a Vocorum hub (it folds as one) and is
   const hub = echoPayloads(echo, HUB_TEXT_LIMIT)
   expect(hub).toHaveLength(1)
   expect('content' in hub[0]! && hub[0].content.startsWith('-# » **xipz:**')).toBe(true)
+})
+
+test('fork: a merged prompt echoes as one message on a hub, the line then each part in order; Discord keeps the line', async () => {
+  const { HUB_TEXT_LIMIT } = await import('./bot.ts')
+  const fields = inputFields({ payload: { text: 'merged', metadata: { discord: { username: 'xipz', echo: 'Merged 2 queued messages', echoParts: '**xipz** 12:01: first\n**robin** 12:02: second' } } }, channelId: 'c' })
+  expect(fields.echo).toBe('Merged 2 queued messages')
+  const hub = hubEcho(fields)!
+  expect(hub).toBe('-# » Merged 2 queued messages\n-# **xipz** 12:01: first\n-# **robin** 12:02: second')
+  expect(echoPayloads(hub, HUB_TEXT_LIMIT)).toHaveLength(1)
+  expect(hubEcho(inputFields({ payload: { text: 'x', metadata: { discord: { username: 'xipz', echo: 'A wake' } } }, channelId: 'c' }))).toBeUndefined()
 })

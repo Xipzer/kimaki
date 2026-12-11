@@ -31,9 +31,13 @@ const SLEEP_POLL_MS = 15_000
 const KEEP = 500
 
 export type QueueFrom = { kind: 'person'; userId: string; name: string } | { kind: 'agent' | 'routine' | 'button'; name: string }
-export type QueueItem = { id: string; messageId?: string; from?: QueueFrom; text?: string; queuedAt: number; undelivered?: string }
+export type QueuePart = { id: string; messageId?: string; from?: QueueFrom; text?: string; queuedAt: number }
+// Fork (queue-merge.ts): a merged prompt lists its parts in order (at most MAX_PARTS).
+export type QueueItem = QueuePart & { undelivered?: string; parts?: QueuePart[] }
 type Outcome = 'delivered' | 'removed' | 'dropped'
-type Left = { id: string; outcome: Outcome; thread?: string; messageId?: string }
+// A part folded into a merged prompt left as delivered, with the merged item it went into.
+type Left = { id: string; outcome: Outcome; thread?: string; messageId?: string; mergedInto?: string }
+const MAX_PARTS = 50
 type Sleep = { until: number; reason: string } | null
 type Report = { seq: number; items: QueueItem[]; left: Left[]; sleep: Sleep; merge_auto?: boolean }
 
@@ -66,8 +70,11 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   const outcomes = new Map<string, { outcome: 'delivered' | 'removed'; thread: string | null }>()
   // Messages sent with a delivery choice, by thread: a "left" may name one never listed.
   const chosen = new Map<string, string>()
-  // Items being folded into a merged prompt (queue-merge.ts).
+  // Items being folded into a merged prompt (queue-merge.ts), with the merged item they go into,
+  // and each merged item's parts as they were listed.
   const merging = new Set<string>()
+  const mergedInto = new Map<string, string>()
+  const partsOf = new Map<string, QueuePart[]>()
   const forks = new Map<string, Map<string, QueueItem>>()
   const undelivered = new Map<string, Map<string, QueueItem & { messageId: string }>>()
   // Threads whose inbox is being reordered: their next report waits for the move to end.
@@ -92,8 +99,10 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const id = itemIdOf(p.inboxID)
     if (!firstSeen.has(id)) bounded(firstSeen, id, Date.now())
     const messageId = (p.messageId && discordMessageId(p.messageId)) ?? p.mirror?.messageId
-    return { id, ...(messageId && { messageId }), from: fromOf(p), text: clip(p.text, 160), queuedAt: firstSeen.get(id)! }
+    const parts = (partsOf.get(id) ?? []).filter((part) => mergedInto.get(part.id) === id).slice(0, MAX_PARTS)
+    return { id, ...(messageId && { messageId }), from: fromOf(p), text: clip(p.text, 160), queuedAt: firstSeen.get(id)!, ...(parts.length > 0 && { parts }) }
   }
+  const into = (id: string, outcome: Outcome) => (outcome === 'delivered' && mergedInto.get(id) ? { mergedInto: mergedInto.get(id)! } : {})
 
   function listOf(threadId: string): QueueItem[] {
     const view = bot?.store.getState().threads[threadId]
@@ -112,13 +121,14 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const out = left.get(threadId) ?? []
     for (const item of gone) {
       if (out.some((l) => l.id === item.id)) continue
-      out.push({ id: item.id, outcome: outcomes.get(item.id)?.outcome ?? 'dropped', ...(item.messageId && { messageId: item.messageId }) })
+      const outcome = outcomes.get(item.id)?.outcome ?? 'dropped'
+      out.push({ id: item.id, outcome, ...into(item.id, outcome), ...(item.messageId && { messageId: item.messageId }) })
     }
     // A message sent with a choice that OpenCode took before it was ever listed.
     for (const [id, o] of outcomes) {
       if (o.thread !== threadId || ids.has(id) || out.some((l) => l.id === id) || sent.get(threadId)?.items.has(id)) continue
       const messageId = id.startsWith('m') ? id.slice(1) : null
-      if (messageId && chosen.get(messageId) === threadId) { out.push({ id, outcome: o.outcome, messageId }); chosen.delete(messageId) }
+      if (messageId && chosen.get(messageId) === threadId) { out.push({ id, outcome: o.outcome, ...into(id, o.outcome), messageId }); chosen.delete(messageId) }
     }
     // Fork (queue-merge.ts): whether the thread merges its queued messages by itself.
     const auto = bot?.features.queueMerge.isAuto(bot, threadId) ?? false
@@ -232,6 +242,8 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     // A cancel during a move or an edit is followed by the same id enqueued again. One folded into a
     // merged prompt runs with it: for the hub it was delivered, not removed.
     bounded(outcomes, id, { outcome: event.type === 'session.inbox.cancelled' && !merging.has(id) ? 'removed' : 'delivered', thread })
+    // One the run took on its own while the merge went on did not go into the merged prompt.
+    if (event.type === 'session.inbox.delivered') mergedInto.delete(id)
     if (thread) changed(thread)
   }
 
@@ -357,9 +369,21 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     settingChanged(threadId: string) {
       if (on) changed(threadId)
     },
-    merging(ids: readonly string[]) {
+    merging(ids: readonly string[], merged?: { threadId: string; into: string }) {
       for (const inboxID of ids) merging.add(itemIdOf(inboxID))
-      if (merging.size > KEEP) merging.delete(merging.values().next().value!)
+      while (merging.size > KEEP) merging.delete(merging.values().next().value!)
+      if (!merged) return
+      const into = itemIdOf(merged.into)
+      // The thread's view drops them as the merge starts: what the hub was last sent lists them too.
+      const listed = new Map([...(sent.get(merged.threadId)?.items.values() ?? []), ...listOf(merged.threadId)].map((item) => [item.id, item]))
+      const parts: QueuePart[] = []
+      for (const inboxID of ids) {
+        const id = itemIdOf(inboxID)
+        bounded(mergedInto, id, into)
+        const item = listed.get(id)
+        if (item) parts.push({ id, ...(item.messageId && { messageId: item.messageId }), ...(item.from && { from: item.from }), ...(item.text !== undefined && { text: item.text }), queuedAt: item.queuedAt })
+      }
+      bounded(partsOf, into, parts)
     },
     // A message sent with a choice: its outcome is reported even if it was never listed.
     chose(threadId: string, messageId: string) {

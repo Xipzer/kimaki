@@ -411,15 +411,17 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
       const ids = thread.prompts.get(effect.key) ?? []
       thread.prompts.delete(effect.key)
       // No ack here to edit: show the prompt itself where it starts running.
-      if (ids.length === 0 && effect.fallback) {
-        for (const payload of echoPayloads(effect.fallback, textLimit)) await post({ threadId, options: payload, notify: false, mentions: false })
+      const fallback = (textLimit > DISCORD_TEXT_LIMIT && effect.hubFallback) || effect.fallback
+      if (ids.length === 0 && fallback) {
+        for (const payload of echoPayloads(fallback, textLimit)) await post({ threadId, options: payload, notify: false, mentions: false })
         await refreshTyping(threadId)
         return
       }
       const channel = ids.length > 0 ? await sendableChannel(threadId) : null
       if (lifecycle.closed) return
       for (const [index, messageId] of ids.entries()) {
-        const message = effect.messages[index] ?? effect.messages[effect.messages.length - 1]
+        const one = effect.messages[index] ?? effect.messages[effect.messages.length - 1]
+        const message = one && index === 0 && effect.hubContent && textLimit > DISCORD_TEXT_LIMIT ? { ...one, content: effect.hubContent } : one
         if (channel && message) await edit({ channel, messageId, message })
       }
       if (effect.reply === undefined) return
@@ -436,7 +438,7 @@ export function createEffectsRunner({ discord, markViewed, footerDefaults, foote
         const id = await post({
           threadId,
           options: {
-            content: message.content,
+            content: index === 0 && effect.hubContent && textLimit > DISCORD_TEXT_LIMIT ? effect.hubContent : message.content,
             components: [...message.components],
             ...(replyTo && { reply: { messageReference: replyTo, failIfNotExists: false } }),
           },
