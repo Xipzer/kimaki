@@ -51,6 +51,9 @@ export type PendingInput = {
   mirror?: MirroredPrompt
   // On the originating chat, an edit of a queued transcript keeps its provenance.
   voiceNote?: VoiceNote
+  // Fork (queue-merge.ts): a merged prompt's parts, one line each. A Vocorum hub shows them under
+  // the echo in the same message; Discord keeps the echo's single line.
+  echoParts?: string
 }
 
 // `files`: the prompt's attachments as saved on this machine (the peer's data dir).
@@ -110,11 +113,13 @@ export function inputFields({ payload, channelId, home = null }: { payload: { te
     }
     // A prompt that carries its own line (a wake, a scheduled run) shows that line on both sides.
     const own = typeof discord['echo'] === 'string' ? discord['echo'] : null
-    return { external: true, text, username: who, messageId: null, replyTo: null, echo: own ?? (text.trim() ? formatEcho({ username: who, text }) : null), mirror: own ? undefined : mirror }
+    const parts = typeof discord['echoParts'] === 'string' ? discord['echoParts'] : null
+    return { external: true, text, username: who, messageId: null, replyTo: null, echo: own ?? (text.trim() ? formatEcho({ username: who, text }) : null), mirror: own ? undefined : mirror, ...(own && parts && { echoParts: parts }) }
   }
   const username = discord['username']
   const raw = discord['messageId']
   const echo = discord['echo']
+  const parts = discord['echoParts']
   const messageId = typeof raw === 'string' ? discordMessageId(raw) : null
   return {
     external: false,
@@ -127,6 +132,7 @@ export function inputFields({ payload, channelId, home = null }: { payload: { te
     // Shown when a prompt without a Discord message is taken (wake, scheduled run).
     echo: typeof echo === 'string' ? echo : null,
     mirror: undefined,
+    ...(typeof echo === 'string' && typeof parts === 'string' && { echoParts: parts }),
   }
 }
 
@@ -206,10 +212,19 @@ function ackContent(item: PendingInput, status: string | null): string {
   return `${cut(subtext(item.echo ?? echoLine(item)), DISCORD_TEXT_LIMIT - line.length)}${line}`
 }
 
+// Fork (queue-merge.ts): on a Vocorum hub a merged prompt's ack is one message, the echo with every part under it.
+export function hubEcho(item: Pick<PendingInput, 'echo' | 'echoParts'>): string | undefined {
+  return item.echoParts && item.echo ? subtext(`» ${item.echo}\n${item.echoParts}`) : undefined
+}
+function hubAck(item: PendingInput, status: string | null): { hubContent?: string } {
+  const echo = item.messageId ? undefined : hubEcho(item)
+  return echo ? { hubContent: `${echo}${status ? `\n${asSubtext(status)}` : ''}` } : {}
+}
+
 type Slice = { draft: Draft<ThreadView>; emit: Emit }
 
 function closeAck({ emit }: Slice, item: PendingInput, status: string) {
-  if (item.acked) emit({ type: 'edit', key: ackKey(item.inboxID), messages: [textOnly(ackContent(item, status))] })
+  if (item.acked) emit({ type: 'edit', key: ackKey(item.inboxID), messages: [textOnly(ackContent(item, status))], ...hubAck(item, status) })
 }
 
 // An acked item starts running. The user message (or the ack without one)
@@ -218,7 +233,8 @@ function closeAck({ emit }: Slice, item: PendingInput, status: string) {
 function markStarted({ emit }: Slice, item: PendingInput) {
   const ack = textOnly(ackContent(item, item.messageId ? 'Queued' : null))
   const fallback = item.messageId ? undefined : item.echo ?? formatEcho(item)
-  emit({ type: 'edit', key: ackKey(item.inboxID), messages: [ack], reply: asSubtext('Queued message sent'), replyTo: item.messageId, ...(fallback && { fallback }) })
+  const hubFallback = item.messageId ? undefined : hubEcho(item)
+  emit({ type: 'edit', key: ackKey(item.inboxID), messages: [ack], reply: asSubtext('Queued message sent'), replyTo: item.messageId, ...(fallback && { fallback }), ...hubAck(item, item.messageId ? 'Queued' : null), ...(hubFallback && { hubFallback }) })
 }
 
 // Removes the item from the inbox; returns it when it was still queued.
@@ -256,7 +272,7 @@ export function enqueueInput(
   const position = queuedItems(draft).length
   const remove = meta.messageId ? 'Delete the original message to remove it, or use' : 'Remove it with'
   const ack = textOnly(ackContent(pending, `Queued at position ${position}. ${remove} /clear-queue position:${position}`))
-  emit({ type: 'show', key: ackKey(inboxID), messages: [ack], replyTo: meta.messageId, notify: false, echo: true })
+  emit({ type: 'show', key: ackKey(inboxID), messages: [ack], replyTo: meta.messageId, notify: false, echo: true, ...hubAck(pending, `Queued at position ${position}. ${remove} /clear-queue position:${position}`) })
 }
 
 export function deliverQueued(slice: Slice & { inboxID: string }) {
