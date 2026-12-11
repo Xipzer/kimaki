@@ -226,9 +226,10 @@ test('KIMAKI_WHISPER_URL is the only transcriber: no cloud request, and its fail
   const channel = twin.discord.channel(twin.channelId)
   const user = channel.user(TEST_USER_ID)
   const failed = await user.sendVoiceMessage({ url: `data:audio/ogg;base64,${ogg.toString('base64')}` })
-  const reply = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('Transcription API returned 400') })
+  const reply = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('could not read this voice note') })
   whisper.status = 200
-  expect(reply.content).toMatchInlineSnapshot(`"-# ✗ Transcription API returned 400: {"detail":"unauthorized"}"`)
+  // Plain words: the backend's JSON answer stays in the log.
+  expect(reply.content).toBe('-# ✗ The transcription service could not read this voice note (HTTP 400). Please record it again.')
   expect(JSON.stringify(reply.components).replace(failed.id, '<voice>')).toMatchInlineSnapshot(`"[{"type":1,"components":[{"type":2,"custom_id":"voice_retry:<voice>","label":"Retry","style":3}]}]"`)
   expect(openai.requests.length + chatgpt.requests.length).toBe(cloudRequests)
 
@@ -267,4 +268,18 @@ test('KIMAKI_WHISPER_URL is the only transcriber: no cloud request, and its fail
     -# *main ⋅ Ns ⋅ N% ⋅ deterministic-v2*"
   `)
   expect(whisper.requests.length - whisperRequests).toBe(4)
+})
+
+test('fork: a voice note that arrives empty or short is never sent to a transcriber; the person is told to send it again', async () => {
+  const before = whisper.requests.length + openai.requests.length + chatgpt.requests.length
+  const channel = twin.discord.channel(twin.channelId)
+  const user = channel.user(TEST_USER_ID)
+  // As a hub serves a file damaged on its disk: a 200 with no bytes under a message that states the full size.
+  await user.sendVoiceMessage({ url: 'data:audio/ogg;base64,', size: 10_417_194 })
+  const empty = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('arrived empty') })
+  expect(empty.content).toBe('-# ✗ The voice note arrived empty; please send it again')
+  await user.sendVoiceMessage({ url: `data:audio/ogg;base64,${ogg.subarray(0, 200).toString('base64')}`, size: ogg.length })
+  const short = await channel.waitForMessage({ timeout: 8_000, predicate: (message) => message.content.includes('arrived incomplete') })
+  expect(short.content).toBe('-# ✗ The voice note arrived incomplete; please send it again')
+  expect(whisper.requests.length + openai.requests.length + chatgpt.requests.length).toBe(before)
 })
