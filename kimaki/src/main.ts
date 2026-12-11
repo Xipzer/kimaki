@@ -298,6 +298,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     home: options.home ?? null,
     peerDataDirs: (options.peerDataDirs ?? []).map((dir) => path.resolve(dir)),
     hubUrl,
+    ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     hubGateway: privateGateway,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
     features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, items: createWorkspaceItems(), queueMerge: createQueueMerge(), jobs: createJobs(), siteRelay: createSiteRelay(), terminal: createTerminal(), machineStatus: createMachineStatus(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
