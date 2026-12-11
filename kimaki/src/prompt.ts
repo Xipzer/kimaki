@@ -262,7 +262,9 @@ export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): 
   const queued = inbox.flatMap((item) => (item.type === 'user' && item.delivery === 'queue' && !item.payload.skills?.length ? [item] : []))
   if (queued.length < 2) return { merged: 0, ids: [] }
   bot.eventLoop.dispatch(threadId, { type: 'kimaki.queue.merged', inboxIDs: queued.map((item) => item.id) })
-  bot.features.queues.merging(queued.map((item) => item.id))
+  // Named before the parts leave, so the hub's report says where each one went (hub-queues.ts).
+  const mergedId = `msg_merged_${Date.now()}`
+  bot.features.queues.merging(queued.map((item) => item.id), { threadId, into: mergedId })
   // Cancelled one by one: one the run took meanwhile is left out (it runs on its own).
   const taken: typeof queued = []
   for (const item of queued) if (!((await cancelQueuedPrompt(bot, { threadId, inboxID: item.id })) instanceof Error)) taken.push(item)
@@ -293,12 +295,20 @@ export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): 
   if (discord) {
     delete discord['voiceNote']
     delete discord['echo']
+    // The merged prompt is no single message of the person's: its ack shows it, not a reply to the newest part.
+    delete discord['messageId']
     discord['attachments'] = attachments
   }
+  // One line per part under the echo, on a Vocorum hub only (queue.ts hubEcho).
+  const name = (item: (typeof queued)[number]) => {
+    const d = item.payload.metadata?.['discord']
+    return d && typeof d === 'object' && typeof (d as Record<string, unknown>)['username'] === 'string' ? String((d as Record<string, unknown>)['username']) : 'someone'
+  }
+  const echoParts = taken.map((item) => `**${name(item)}** ${time(item.time.created)}: ${stripTurnContext(item.payload.text).trim()}`).join('\n')
   const merged = await oc(bot, 'session.prompt', (client) => client.session.prompt({
-    sessionID: sessionId, id: `msg_merged_${Date.now()}`, text, delivery: 'queue', files,
+    sessionID: sessionId, id: mergedId, text, delivery: 'queue', files,
     metadata: {
-      ...(discord && { discord: { ...discord, echo: `Merged ${taken.length} queued messages` } }),
+      ...(discord && { discord: { ...discord, echo: `Merged ${taken.length} queued messages`, echoParts } }),
       // Kept only when no person typed any of them (then the newest relay's sender stands for all).
       ...(base['sender'] !== undefined && { sender: base['sender'] }),
       merged: taken.map((item) => item.id),
