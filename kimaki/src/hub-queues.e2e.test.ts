@@ -4,6 +4,7 @@ import type { DeterministicMatcher } from 'opencode-deterministic-provider'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 
 import type { BotHandle } from './main.ts'
+import { createJobs } from './jobs.ts'
 import { runLockRoute } from './lock-routes.ts'
 import { send } from './prompt.ts'
 import { TEST_USER_ID, seedProjectChannel, slowTextMatcher, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForBotMessageContaining, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
@@ -119,6 +120,43 @@ test('fork (queue-merge.ts): a merge reports where each part went and the merged
   const text = await twin.discord.thread(thread).text()
   expect(text).toContain('Merged 2 queued messages')
   expect(text).not.toMatch(/\*\*tommy\*\* \d\d:\d\d: fig-part/)
+})
+
+test('overdue and legacy stalled jobs close before hello, survive a restart and leave the hub bar', async () => {
+  const dir = tempDataDir()
+  const file = `${dir}/jobs.json`
+  const restored = { ...bot, dataDir: dir }
+  const threadId = twin.channelId
+  const base = { threadId, sessionId: 'fixture', label: 'Checks', value: 2, max: 5, unit: 'files', detail: null, reason: null, startedAt: 0, updatedAt: 10_000, endedAt: null, staleAfterS: 120, messageId: null }
+  fs.writeFileSync(file, JSON.stringify([
+    { ...base, id: 'late', state: 'running' },
+    { ...base, id: 'legacy', state: 'stalled' },
+    { ...base, id: 'live', state: 'running', updatedAt: 199_000 },
+  ]))
+  const jobs = () => createJobs({ now: () => 200_000 })
+  const first = jobs()
+  const stop = first.start(restored)
+  try {
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject([
+      { id: 'late', state: 'failed', endedAt: 200_000 },
+      { id: 'legacy', state: 'failed', endedAt: 200_000 },
+      { id: 'live', state: 'running', endedAt: null },
+    ])
+  } finally {
+    stop()
+  }
+  const second = jobs()
+  const close = second.start(restored)
+  try {
+    second.setHub(true)
+    for (const id of ['late', 'legacy', 'live']) {
+      const put = await waitFor({ label: id, check: async () => calls.find((c) => c.path === `/hub/jobs/${threadId}/${id}`) ?? null })
+      expect(put.body).toMatchObject(id === 'live' ? { state: 'running' } : { state: 'failed', value: 2, max: 5, error: 'stale: no update for 120s', at: 200_000 })
+    }
+  } finally {
+    close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('fork (jobs.ts): a hub with the jobs feature gets every change of a live job, with the card message, and its removal', async () => {

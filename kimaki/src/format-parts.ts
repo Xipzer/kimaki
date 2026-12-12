@@ -409,7 +409,8 @@ export function formatSubagentFinished({ agent, description }: { agent: string; 
   return asSubtext(`${inline(agent)} finished: ${inline(description)}`)
 }
 
-// `state` is OpenCode's job state; any value other than "completed" is shown.
+// OpenCode reports a background shell stopped with SIGTERM as completed, 128 + 15.
+// It doesn't say who sent the signal. Never hide a reported failure or timeout.
 export function formatShellFinished({
   description,
   state,
@@ -422,11 +423,13 @@ export function formatShellFinished({
   label?: string
 }): string {
   const prefix = label ? `${inline(label)} ⋅ ` : ''
+  const name = description ? `: _${inline(description)}_` : ''
+  if (state === 'completed' && exit === 143) return asSubtext(`${prefix}background shell stopped${name}`)
   const notes = [
     state && state !== 'completed' ? inline(state) : null,
     exit !== null && exit !== 0 ? `exit ${exit}` : null,
   ].filter((note) => note !== null)
-  return asSubtext(`${prefix}background shell finished${description ? `: _${inline(description)}_` : ''}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`)
+  return asSubtext(`${prefix}background shell finished${name}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`)
 }
 
 const SHELL_OUTPUT_LIMIT = 1_800

@@ -2,7 +2,15 @@
 
 import { expect, test } from 'vitest'
 
-import { formatError, formatToolFailed, formatToolLine, isToolVisible, type ToolCall } from './format-parts.ts'
+import { formatError, formatShellFinished, formatToolFailed, formatToolLine, isToolVisible, type ToolCall } from './format-parts.ts'
+
+test('a stopped background shell reads plainly, but failures keep the exit code', () => {
+  const shell = { description: 'Release checks', label: 'build', state: 'completed', exit: 143 }
+  expect(formatShellFinished(shell)).toBe('-# build ⋅ background shell stopped: _Release checks_')
+  expect(formatShellFinished({ ...shell, exit: 1 })).toContain('finished: _Release checks_ (exit 1)')
+  expect(formatShellFinished({ ...shell, state: 'failed' })).toContain('(failed, exit 143)')
+  expect(formatShellFinished({ ...shell, exit: 0 })).toBe('-# build ⋅ background shell finished: _Release checks_')
+})
 
 const calls: ToolCall[] = [
   { name: 'shell', input: { command: 'pnpm test --run src/*.test.ts' } },

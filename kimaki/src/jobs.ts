@@ -5,8 +5,7 @@
 //        ─▶ the other chat's bot (mirrored): the same card in its thread
 //        ─▶ on a hub with the "jobs" feature (/hub/hello): PUT /hub/jobs/<thread>/<id>, the data of Vocorum's own
 //           card, drawn in place of this bot's message there (message_id)
-//   no update for stale_after_s (120) ─▶ the card says "stalled, last update 14:02" (code, not an agent; the hub
-//           decides the same by its own clock, so a dead machine shows too)
+//   no update for stale_after_s (120) ─▶ close as stale with the last reported progress, without waking the model
 //   kimaki job done --id dl [--failed 'why'] [--wake] ─▶ final text; --wake prompts the session once
 //
 // Cards survive a restart (<dataDir>/jobs.json): the same message goes on being edited.
@@ -46,6 +45,10 @@ export type Job = {
   updatedAt: number
   endedAt: number | null
   staleAfterS: number
+  // A late heartbeat can resume an expired card, never one closed by the producer.
+  expired?: true
+  // Persist a terminal update until the hub acknowledges it, including across a restart before hello.
+  pendingClose?: true
   // This bot's copy of the card.
   threadId: string
   messageId: string | null
@@ -86,6 +89,7 @@ export function cardText(job: Job): string {
   const parts = [`**${job.label}**`, progressLine(job), job.detail ?? ''].filter(Boolean)
   const stamp = Math.round(job.updatedAt / 1000)
   if (job.state === 'running') return `${parts.join(' · ')} · updated <t:${stamp}:R>`
+  if (job.expired) return `${parts.join(' · ')} · ended as stale, last update <t:${stamp}:R>`
   if (job.state === 'stalled') return `⚠ ${parts.join(' · ')} · stalled, last update <t:${stamp}:t> (<t:${stamp}:R>)`
   const took = duration((job.endedAt ?? job.updatedAt) - job.startedAt)
   if (job.state === 'done') return `✓ ${parts.join(' · ')} · done in ${took}`
@@ -115,7 +119,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
 
   function save() {
     if (!bot) return
-    const kept = [...cards.values()].map((card) => card.job).filter((job) => job.endedAt === null || now() - job.endedAt < KEEP_ENDED_MS)
+    const kept = [...cards.values()].map((card) => card.job).filter((job) => job.endedAt === null || job.pendingClose || now() - job.endedAt < KEEP_ENDED_MS)
     saveState(file(), kept)
   }
 
@@ -153,6 +157,10 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
     const body = method === 'PUT' ? hubBody(job) : undefined
     hubSender(b).submit(route, { latest: method === 'PUT', send: async () => {
       const response = await hubJson(b.token, `${b.hubGateway}${route}`, body, method)
+      if (response.ok && job.pendingClose && body?.at === job.endedAt && body.state === job.state) {
+        delete job.pendingClose
+        save()
+      }
       return !transient(response.status)
     } })
   }
@@ -180,22 +188,35 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
     else card.writing = card.writing.then(() => publish(card.job))
   }
 
+  function finish(card: Card, failed?: string) {
+    const { job } = card
+    job.state = failed === undefined ? 'done' : 'failed'
+    job.reason = failed?.replace(/\s+/g, ' ').trim().slice(0, 200) || null
+    job.endedAt = now()
+    if (bot?.hubGateway) job.pendingClose = true
+    if (job.state === 'done' && job.max !== null && (job.value === null || job.value < job.max)) job.value = job.max
+    if (card.staleTimer) clearTimeout(card.staleTimer)
+    card.staleTimer = null
+    save()
+    changed(card, { atOnce: true })
+    return job.endedAt
+  }
+
   function arm(card: Card) {
     if (card.staleTimer) clearTimeout(card.staleTimer)
     card.staleTimer = null
     const { job } = card
-    if (job.state !== 'running') return
+    if (job.endedAt !== null) return
     const left = job.updatedAt + job.staleAfterS * 1000 - now()
-    const stall = () => {
-      card.staleTimer = null
-      if (job.state !== 'running') return
-      job.state = 'stalled'
-      logger.log(`job ${job.id} in thread ${job.threadId}: no update for ${job.staleAfterS}s, shown as stalled`)
-      save()
-      changed(card, { atOnce: true })
+    if (left > 0 && job.state !== 'stalled') {
+      card.staleTimer = setTimeout(() => arm(card), left)
+      return
     }
-    if (left <= 0) stall()
-    else card.staleTimer = setTimeout(stall, left)
+    // Older releases left 'stalled' open forever. Both bots own a timer so an
+    // expired peer never sends a late close that races the origin's next update.
+    job.expired = true
+    finish(card, `stale: no update for ${job.staleAfterS}s`)
+    logger.log(`job ${job.id} in thread ${job.threadId} ended as stale`)
   }
 
   function threadOf(b: Bot, sessionId: string): string | undefined {
@@ -209,11 +230,12 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
         for (const job of readState(file()) as Job[]) {
           const card: Card = { job, lastEditAt: 0, editTimer: null, staleTimer: null, writing: Promise.resolve(), shown: null }
           cards.set(key(job.sessionId, job.id), card)
-          arm(card)
         }
       } catch {
         // No cards yet.
       }
+      // Expiring an overdue card saves the map. Load every row before the first save.
+      for (const card of cards.values()) arm(card)
       return () => {
         for (const card of cards.values()) {
           if (card.editTimer) clearTimeout(card.editTimer)
@@ -229,7 +251,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       if (!threadId) return new ConfigError({ reason: 'No thread for this session here' })
       const k = key(input.sessionId, input.id)
       let card = cards.get(k)
-      const fresh = !card || card.job.endedAt !== null
+      const fresh = !card || (card.job.endedAt !== null && !card.job.expired)
       if (fresh) {
         if (!input.label?.trim()) return new ConfigError({ reason: 'The first kimaki job set of a job needs --label' })
         const job: Job = {
@@ -240,6 +262,11 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
         cards.set(k, card)
       }
       const { job } = card!
+      const resumed = job.expired === true
+      delete job.expired
+      delete job.pendingClose
+      job.endedAt = null
+      job.reason = null
       if (input.label?.trim()) job.label = input.label.trim().slice(0, 80)
       if (input.value !== undefined) job.value = input.value
       if (input.max !== undefined) job.max = input.max
@@ -251,7 +278,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       job.threadId = threadId
       arm(card!)
       save()
-      changed(card!, { atOnce: fresh })
+      changed(card!, { atOnce: fresh || resumed })
       if (!input.mirrored) fanOutToPeers(b, 'job.set', { ...input, mirrored: true })
       return { id: job.id, state: job.state, threadId }
     },
@@ -260,18 +287,12 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       const card = cards.get(key(input.sessionId, input.id))
       if (!card || card.job.endedAt !== null) return input.mirrored ? { id: input.id, state: 'done' } : new ConfigError({ reason: `No running job "${input.id}" in this thread` })
       const { job } = card
-      job.state = input.failed !== undefined ? 'failed' : 'done'
-      job.reason = input.failed?.replace(/\s+/g, ' ').trim().slice(0, 200) || null
-      job.endedAt = now()
-      if (job.state === 'done' && job.max !== null && (job.value === null || job.value < job.max)) job.value = job.max
-      arm(card)
-      save()
-      changed(card, { atOnce: true })
+      const endedAt = finish(card, input.failed)
       if (input.mirrored) return { id: job.id, state: job.state }
       fanOutToPeers(b, 'job.done', { ...input, wake: false, mirrored: true })
       logger.log(`job ${job.id} in thread ${job.threadId} ${job.state}${input.wake ? ', waking the session' : ''}`)
       if (input.wake) {
-        const line = job.state === 'done' ? `finished in ${duration(job.endedAt - job.startedAt)}` : `failed after ${duration(job.endedAt - job.startedAt)}${job.reason ? `: ${job.reason}` : ''}`
+        const line = job.state === 'done' ? `finished in ${duration(endedAt - job.startedAt)}` : `failed after ${duration(endedAt - job.startedAt)}${job.reason ? `: ${job.reason}` : ''}`
         // Waits for a running turn instead of stopping it.
         const woken = await send(b, { threadId: job.threadId, prompt: `Your job "${job.label}" (${job.id}) ${line}. Carry on from there.\nqueue` }, { username: 'job' })
         if (woken instanceof Error) logger.warn(`job ${job.id}: wake failed`, woken)
@@ -304,7 +325,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
       const was = hubJobs
       hubJobs = on
       // Jobs that started before the hub was known (or while it was away) are sent now.
-      if (on && !was) for (const card of cards.values()) if (card.job.endedAt === null) publish(card.job)
+      if (on && !was) for (const { job } of cards.values()) if (job.endedAt === null || job.pendingClose) publish(job)
     },
 
     list(sessionId?: string): Job[] {
@@ -326,7 +347,10 @@ export const JOB_INSTRUCTIONS = [
   'training run, a test count), show its progress without a model turn, so the person never has to ask for status. Beside',
   "the job, run a small loop (every 15 to 30 s) that calls `kimaki job set --id <name> --label '<what>' --value <n> --max <n>",
   "--unit <unit> [--detail '<text>']`: the first call posts one card in this thread, later calls with the same id update it",
-  "in place. End it with `kimaki job done --id <name>` (or `--failed '<why>'`); add `--wake` to be prompted when it ends.",
+  'in place. Start reporting when work starts, not at 0% while waiting for admission. In the same cleanup step that',
+  "stops the work (including SIGTERM, retirement or supersession), stop the loop and run `kimaki job done --id <name>`",
+  "(add `--failed '<why>'` if unfinished, `--wake` to be prompted). Use a trap or finally. After 120s without updates",
+  'the card closes as stale; set `--stale-after <seconds>` if it needs longer.',
 ].join('\n')
 
 // Every session learns the card once (per process: one read, and a write only when the text is new).

@@ -302,7 +302,7 @@ test('CLI help documents the supported P7 commands', async () => {
         --max <n>                       Total
         --unit <text>                   Unit of value and max, e.g. GB
         --detail <text>                 A short extra, e.g. "8 files" or the last log line
-        --stale-after <seconds>         Shown as stalled when no update came for this long (default 120)
+        --stale-after <seconds>         Close as stale after this long without an update (default 120)
 
       job done                          Close a live job card
         --data-dir <path>               Data directory (default: ~/.kimaki)

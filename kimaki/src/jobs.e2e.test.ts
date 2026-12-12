@@ -49,7 +49,7 @@ test('what a hub gets: its contract fields, the card message once there is one, 
   expect(hubBody(job({ state: 'failed', reason: 'disk full', endedAt: 90_000, max: 0 }))).toEqual({ label: 'Model download', state: 'failed', value: 33.2, max: null, unit: 'GB', detail: '8 files', error: 'disk full', stale_after_s: 120, at: 90_000 })
 })
 
-test('job set posts one card and edits it in place with no run; it turns stalled, recovers, and done can wake the session', async () => {
+test('job set updates one card, closes stale work, recovers on fresh progress, and done can wake the session', async () => {
   const started = await send(bot, { channelId: twin.channelId, prompt: 'job-marker' })
   if (started instanceof Error) throw started
   await waitForFooter({ discord: twin.discord, threadId: started.threadId })
@@ -77,15 +77,18 @@ test('job set posts one card and edits it in place with no run; it turns stalled
   expect((await cards())[0]!.id).toBe(first.id)
   expect((await cards())[0]!.content).toContain('4 of 8 files')
 
-  // No update for stale-after: the card says so by itself.
-  await waitFor({ label: 'stalled', timeout: 8_000, check: async () => ((await cards())[0]?.content.startsWith('⚠ **Model download**') ? true : null) })
-  expect((await cards())[0]!.content).toMatch(/stalled, last update <t:\d+:t>/)
+  // Expiry closes the active card without reporting success or losing the last value.
+  await waitFor({ label: 'stale', check: async () => ((await cards())[0]?.content.includes('stale') ? true : null) })
+  expect((await cards())[0]!.content).toContain('100 of 200 GB · 50%')
+  expect(JSON.parse(fs.readFileSync(`${dataDir}/jobs.json`, 'utf8'))[0]).toMatchObject({
+    state: 'failed', reason: 'stale: no update for 1.5s', endedAt: expect.any(Number), value: 100,
+  })
   await call('job.set', { id: 'dl', value: 150 })
   await waitFor({ label: 'running again', check: async () => ((await cards())[0]?.content.startsWith('**Model download** · 150 of 200 GB') ? true : null) })
 
   // Nothing so far started a model turn.
   expect(server.model.requests.length).toBe(requests)
-  expect(JSON.parse(fs.readFileSync(`${dataDir}/jobs.json`, 'utf8'))[0]).toMatchObject({ id: 'dl', messageId: first.id, state: 'running' })
+  expect(JSON.parse(fs.readFileSync(`${dataDir}/jobs.json`, 'utf8'))[0]).toMatchObject({ id: 'dl', messageId: first.id, state: 'running', reason: null, endedAt: null })
 
   await call('job.done', { id: 'dl', wake: true })
   await waitFor({ label: 'done', check: async () => ((await cards())[0]?.content.startsWith('✓ **Model download** · 200 of 200 GB · 100%') ? true : null) })

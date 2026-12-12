@@ -21,7 +21,7 @@ export function registerJobCommands(cli: Goke) {
     .option('--max <n>', 'Total')
     .option('--unit <text>', 'Unit of value and max, e.g. GB')
     .option('--detail <text>', 'A short extra, e.g. "8 files" or the last log line')
-    .option('--stale-after <seconds>', 'Shown as stalled when no update came for this long (default 120)')
+    .option('--stale-after <seconds>', 'Close as stale after this long without an update (default 120)')
     .example("kimaki job set --id dl --label 'Model download' --value 33.2 --max 304.5 --unit GB")
     .action(async (options) => {
       if (!options.id) fail(new Error('Pass --id <name>'))
