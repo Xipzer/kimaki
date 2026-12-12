@@ -830,6 +830,9 @@ test('the coordinator survives a bot restart; /reset-coordinator starts a fresh 
 
   const { id: interactionId } = await discord.channel(channelId).user(TEST_USER_ID).runSlashCommand({ name: 'reset-coordinator' })
   await discord.channel(channelId).waitForInteractionAck({ interactionId, timeout: 4_000 })
+  // The initial acknowledgement only defers the response. The edited reply
+  // follows the interrupt and deletion of the persistent session binding.
+  await expect.poll(() => discord.channel(channelId).text(), { timeout: 8_000 }).toContain('Coordinator context reset.')
   expect(bot.store.getState().roots[channelId]).toBeUndefined()
   const footers = (await discord.channel(channelId).getMessages()).filter(isFooter).length
   await discord.channel(channelId).user(TEST_USER_ID).sendMessage({ content: 'Fresh start hello-marker' })
