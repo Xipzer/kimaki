@@ -120,6 +120,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const gone = [...(sent.get(threadId)?.items.values() ?? [])].filter((i) => !ids.has(i.id))
     const out = [...(left.get(threadId) ?? [])]
     for (const item of gone) {
+      if (merging.has(item.id) && !outcomes.has(item.id)) continue
       if (out.some((l) => l.id === item.id)) continue
       const outcome = outcomes.get(item.id)?.outcome ?? 'dropped'
       out.push({ id: item.id, outcome, ...into(item.id, outcome), ...(item.messageId && { messageId: item.messageId }) })
@@ -137,6 +138,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   }
 
   function remember(threadId: string, report: Report, body: string) {
+    for (const entry of report.left) if (entry.messageId) chosen.delete(entry.messageId)
     sent.set(threadId, { items: new Map(report.items.map((i) => [i.id, i])), body })
     const pending = left.get(threadId)?.filter(item => !report.left.includes(item))
     if (pending?.length) left.set(threadId, pending)
@@ -159,6 +161,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
 
   async function reportThread(threadId: string) {
     if (moving.has(threadId)) return true
+    if ([...(sent.get(threadId)?.items.keys() ?? [])].some(id => merging.has(id) && !outcomes.has(id))) return false
     const report = reportOf(threadId)
     const body = JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false })
     if (report.left.length === 0 && sent.get(threadId)?.body === body) return true
