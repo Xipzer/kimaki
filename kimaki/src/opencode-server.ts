@@ -267,6 +267,17 @@ export type OpencodeEndpoint = {
   version: string
 }
 
+// Detached processes still belong to the caller's systemd control group. A
+// transient user scope moves only the shared server, retaining the SDK's
+// registration environment and process supervision. Never replace a service
+// already discovered, and leave isolated test servers and macOS alone.
+export function serviceCommand(binary: string, file?: string): [string, ...string[]] {
+  const command: [string, ...string[]] = [binary, 'serve', '--service', '--hostname', '127.0.0.1']
+  if (file || process.platform !== 'linux' || !process.env.INVOCATION_ID || !process.env.XDG_RUNTIME_DIR) return command
+  if (!fs.existsSync('/usr/bin/systemd-run') || !fs.existsSync(path.join(process.env.XDG_RUNTIME_DIR, 'systemd/private'))) return command
+  return ['/usr/bin/systemd-run', '--user', '--scope', '--collect', '--quiet', '--', ...command]
+}
+
 export async function resolveOpencode({
   serviceFile,
   ensure,
@@ -284,7 +295,7 @@ export async function resolveOpencode({
     const binary = await resolveOpencodeBinary()
     if (binary instanceof Error) return binary
     logger.log(`no OpenCode service found, starting \`${binary} serve --service --hostname 127.0.0.1\``)
-    return Service.ensure({ file: serviceFile, command: [binary, 'serve', '--service', '--hostname', '127.0.0.1'] }).catch(
+    return Service.ensure({ file: serviceFile, command: serviceCommand(binary, serviceFile) }).catch(
       (e) => new OpenCodeUnavailableError({ reason: `${binary} serve --service failed: ${errorText(e)}`, cause: e }),
     )
   })()
