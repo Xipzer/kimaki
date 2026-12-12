@@ -6,6 +6,9 @@
 // Any new input in the thread cancels the sleep (prompt.ts dispatch).
 
 import crypto from 'node:crypto'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { choiceKind } from './mirror-choice.ts'
 import * as orm from 'drizzle-orm'
 import dedent from 'string-dedent'
 
@@ -100,12 +103,40 @@ function sleepRow(sessionId: string, deliveryId: string) {
 }
 
 // New input supersedes a pending sleep of the session (prompt.ts dispatch, /abort).
+choiceKind('sleep',async(bot,input)=>{
+  if(input.sessionId) await cancelLocalSleep(bot,input.sessionId,input.id)
+  return {chosen:true,label:input.label}
+})
+
 export async function cancelSleep(bot: Bot, sessionId: string): Promise<void> {
+  await cancelLocalSleep(bot,sessionId)
+  for(const dir of bot.peerDataDirs){
+    try {
+      const peer=new DatabaseSync(path.join(dir,'kimaki.db'),{readOnly:true})
+      let row
+      try { row=peer.prepare("SELECT delivery_id FROM session_sleeps WHERE session_id=? AND status='planned'").get(sessionId) }
+      finally {peer.close()}
+      if(!row?.delivery_id) continue
+      const id=String(row.delivery_id)
+      // Fence by delivery id so a late click cannot cancel a replacement sleep.
+      const {askPeers}=await import('./mirror.ts')
+      const answer=await askPeers(bot,'choice.claim',{kind:'sleep',sessionId,id,label:'Cancelled'})
+      if(!answer){
+        const db=new DatabaseSync(path.join(dir,'kimaki.db'))
+        try { db.prepare("UPDATE session_sleeps SET status='cancelled' WHERE session_id=? AND delivery_id=? AND status='planned'").run(sessionId,id) }
+        finally {db.close()}
+      }
+      bot.features.queues.sleepChanged()
+    } catch(error){ logger.warn('Cannot cancel the peer sleep',error) }
+  }
+}
+
+async function cancelLocalSleep(bot: Bot, sessionId: string, deliveryId?:string): Promise<void> {
   const cancelled = await bot.features.withSleepLock({
     sessionId,
     run: () =>
       bot.db.update(schema.session_sleeps).set({ status: 'cancelled' })
-        .where(orm.and(orm.eq(schema.session_sleeps.session_id, sessionId), orm.eq(schema.session_sleeps.status, 'planned')))
+        .where(deliveryId ? sleepRow(sessionId,deliveryId) : orm.and(orm.eq(schema.session_sleeps.session_id, sessionId), orm.eq(schema.session_sleeps.status, 'planned')))
         .returning({ sessionId: schema.session_sleeps.session_id })
         .catch((cause) => new DbError({ operation: 'cancel sleep', cause })),
   })

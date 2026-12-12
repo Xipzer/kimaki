@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 import { runLockRoute } from './lock-routes.ts'
 import type { BotHandle } from './main.ts'
 import { send } from './prompt.ts'
+import {createSleep,cancelSleep} from './sleeps.ts'
 import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const dataDiscord = tempDataDir()
@@ -63,6 +64,16 @@ async function closed(threadId: string, messageId: string, label: string) {
 }
 
 const choices = (sessionId: string, bot: BotHandle) => runLockRoute(bot, { route: 'buttons', input: { sessionId, buttons: ['Alpha:blue', 'Beta'] }, signal: AbortSignal.timeout(10_000) })
+
+test('cancel on the other chat reaches the planned sleep on the owner',async()=>{
+  const {sessionId}=await start('ready-marker sleep')
+  const planned=await createSleep(discord,{sessionId,duration:'2h',reason:'fixture'})
+  if(planned instanceof Error)throw planned
+  const status=async()=> (await discord.db.query.session_sleeps.findFirst({where:{session_id:sessionId}}))?.status
+  expect(await status()).toBe('planned')
+  await cancelSleep(hub,sessionId)
+  expect(await status()).toBe('cancelled')
+},30000)
 
 test('upload in the other chat resolves the owner and dismisses both prompts',async()=>{
   const session=await start('ready-marker upload')
