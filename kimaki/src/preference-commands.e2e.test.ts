@@ -149,6 +149,8 @@ test('/agent switches the session agent in a thread and the default in a channel
   `)
   await user.runSlashCommand({ name: 'agent', options: [{ name: 'name', type: 3, value: 'plan' }] })
   await waitForBotMessageContaining({ discord, threadId: thread.id, text: 'Switched to **plan** agent' })
+  // The interaction reply and the OpenCode agent-change event arrive separately.
+  await waitForBotMessageContaining({ discord, threadId: thread.id, text: 'Switched agent to Plan' })
   await discord.thread(thread.id).user(TEST_USER_ID).sendMessage({ content: 'Next message' })
   await waitForFooter({ discord, threadId: thread.id, count: 2 })
   expect(await discord.thread(thread.id).text()).toMatchInlineSnapshot(`
@@ -445,6 +447,7 @@ test('/<agent>-agent variant: sets the thinking level with the agent, per sessio
     options: [{ name: 'variant', type: 3, value: 'fast' }],
   })
   await discord.channel(channelId).waitForInteractionAck({ interactionId: ack.id })
+  await waitForBotMessageContaining({ discord, threadId: channelId, text: 'Switched to **build** agent for this channel' })
   const fresh = await newThread(channelId, 'Uses the channel variant')
   expect(await sessionModel(fresh.id)).toMatchInlineSnapshot(`
     {

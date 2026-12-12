@@ -214,7 +214,10 @@ export async function startOpencodeTestServer({
     // A fresh port per start, like a restarted or upgraded user service.
     const port = await freePort()
     current.child = spawn(
-      opencodeBinary(),
+      // The pinned 2.0.29 service predates native todowrite. Use the installed
+      // V2 service binary only for fixtures that require the new tool. The
+      // test still owns the service, config, provider and data directories.
+      todos && !process.env['KIMAKI_TEST_OPENCODE_BIN'] ? path.join(os.homedir(), '.opencode', 'bin', 'opencode') : opencodeBinary(),
       ['serve', '--service', '--port', String(port), '--hostname', '127.0.0.1'],
       { env, stdio: 'ignore' },
     )
