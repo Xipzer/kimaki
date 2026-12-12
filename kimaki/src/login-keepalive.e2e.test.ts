@@ -51,7 +51,12 @@ beforeAll(async () => {
   server = await startOpencodeTestServer({ plugins: [path.resolve('dist/plugin/anthropic')] })
   // The service loads folder plugins lazily. Activate the deployed entrypoint
   // just as the bot does, before creating the logins its own timer must renew.
-  await (await server.client()).rpc.call({ rpcID: 'kimaki-logins', method: 'keepalive', location: { directory: server.projectDirectory }, input: {} })
+  const client = await server.client()
+  const location = { directory: server.projectDirectory }
+  await until('login plugin activation', async () => {
+    await client.integration.list({ location })
+    return client.rpc.call({ rpcID: 'kimaki-logins', method: 'keepalive', location, input: {} }).catch(() => null)
+  })
 }, 90_000)
 
 afterAll(async () => {
