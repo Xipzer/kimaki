@@ -13,7 +13,7 @@ import path from 'node:path'
 import { fanOutToPeers } from './mirror.ts'
 import { action, journal, closeJournal } from './delivery-store.ts'
 
-export type ChoiceInput = { kind: string; id: string; label: string; sessionId?: string; user?: string }
+export type ChoiceInput = { kind: string; id: string; label: string; sessionId?: string; user?: string; paths?:string[] }
 export type Claim = { chosen: boolean; label: string }
 type ClaimHere = (bot: Bot, input: ChoiceInput) => Claim | Promise<Claim>
 

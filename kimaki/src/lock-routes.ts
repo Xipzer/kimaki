@@ -646,7 +646,7 @@ export const lockRoutes = {
   }),
   // Both copies of a prompt the two chats show take one choice (mirror-choice.ts).
   'choice.claim': route({
-    input: z.object({ kind: text('kind'), id: text('id'), label: text('label'), sessionId: z.string().optional(), user: z.string().optional() }),
+    input: z.object({ kind: text('kind'), id: text('id'), label: text('label'), sessionId: z.string().optional(), user: z.string().optional(),paths:z.array(z.string()).min(1).max(10).optional() }),
     run: async (bot, input) => claimHere(bot, input),
   }),
   // Kept for a peer still on a build from before choice.claim (post-relay.ts claimPost).
@@ -682,14 +682,20 @@ export const lockRoutes = {
   'upload-request': route({
     input: z.object({
       ...agentUiFields,
+      id:z.string().regex(/^[0-9a-f]{16}$/).optional(),
+      mirrored:z.boolean().optional(),
       prompt: z.string({ error: 'Use --prompt and --max-files 1 to 10' }).min(1, { error: 'Use --prompt and --max-files 1 to 10' }).max(2000, { error: 'Use --prompt and --max-files 1 to 10' }),
       maxFiles: z.number({ error: 'Use --prompt and --max-files 1 to 10' }).int({ error: 'Use --prompt and --max-files 1 to 10' })
         .min(1, { error: 'Use --prompt and --max-files 1 to 10' }).max(10, { error: 'Use --prompt and --max-files 1 to 10' }).default(5),
     }, { error: 'Expected agent UI input' }),
-    run: async (bot, { prompt, maxFiles, threadId, ...input }, signal) => {
+    run: async (bot, { prompt, maxFiles, threadId, id:given, mirrored, ...input }, signal) => {
       const sessionId = sessionOf(bot, { ...input, threadId })
       if (sessionId instanceof Error) return sessionId
-      return bot.features.agentUi.request({ ...input, sessionId, content: { prompt, maxFiles }, signal })
+      const id=given ?? crypto.randomBytes(8).toString('hex')
+      if(!mirrored) fanOutToPeers(bot,'upload-request',{sessionId,prompt,maxFiles,id,mirrored:true})
+      const result=bot.features.agentUi.request({ ...input, sessionId, id,mirrored,content: { prompt, maxFiles }, signal })
+      if (mirrored) {void result; return {shown:true as const}}
+      return result
     },
   }),
   login: route({

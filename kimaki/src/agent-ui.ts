@@ -26,6 +26,7 @@ type UploadResult = { paths: string[] } | { cancelled: true }
 
 // A `kimaki upload-request` call waiting for the user's files.
 type UploadWait = {
+  sessionId: string
   resolve: (value: UploadResult) => void
   timer: ReturnType<typeof setTimeout>
   controller: AbortController
@@ -38,15 +39,17 @@ type AgentUiInput = {
   toolCall?: string
   // Fork (mirror.ts): both chats of a session show one prompt under one id (the route that took the call makes it).
   id?: string
+  mirrored?: boolean
   signal: AbortSignal
 }
 
 export type AgentUi = {
+  finishUpload: (sessionId:string,id:string,paths:string[])=>boolean
   // Lock routes `buttons` and `upload-request` (lock-routes.ts). Buttons answer
   // at once; an upload request waits until the user uploads or it is dismissed.
   request: (input: AgentUiInput) => Promise<ConfigError | { shown: true } | UploadResult>
   // The upload modal: saves the files under <session cwd>/uploads/<id>/ and answers the waiting call.
-  submitUpload: (interaction: ModalSubmitInteraction) => Promise<unknown>
+  submitUpload: (interaction: ModalSubmitInteraction, owner:Bot) => Promise<unknown>
   // Cancels the calls still waiting.
   stop: () => void
 }
@@ -107,7 +110,7 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode' 
     }
   })
 
-  async function request({ sessionId, content, fromShell, toolCall, id, signal }: AgentUiInput) {
+  async function request({ sessionId, content, fromShell, toolCall, id, signal, mirrored }: AgentUiInput) {
     const threadId = bot.store.getState().sessionThreads[sessionId]
     if (!threadId) return new ConfigError({ reason: 'This session has no local Discord thread' })
     const prompt: AgentPrompt = { id: id ?? crypto.randomBytes(8).toString('hex'), sessionId, ...content }
@@ -133,13 +136,14 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode' 
         finish({ cancelled: true })
       }
       const timer = setTimeout(abort, 6 * 60_000)
-      uploads.set(prompt.id, { resolve: finish, timer, controller: new AbortController() })
+      uploads.set(prompt.id, { sessionId, resolve: finish, timer, controller: new AbortController() })
+      if (mirrored) return
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
   }
 
-  async function submitUpload(interaction: ModalSubmitInteraction) {
+  async function submitUpload(interaction: ModalSubmitInteraction,owner:Bot) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
     const threadId = interaction.channelId
     if (!threadId) return interaction.editReply({ content: 'Use this upload in its session thread' })
@@ -153,7 +157,7 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode' 
     if (directory instanceof Error) return interaction.editReply({ content: directory.message })
     const files = [...interaction.fields.getUploadedFiles('files', true).values()]
     if (files.length < 1 || files.length > (prompt.maxFiles ?? 5)) return interaction.editReply({ content: 'Too many files' })
-    const output = path.join(directory, 'uploads', id)
+    const output = path.join(directory, 'uploads', id, ...(owner?.peerDataDirs.length ? [crypto.randomUUID()] : []))
     const created = await fs.promises
       .mkdir(output, { recursive: true })
       .catch((cause) => new DiscordError({ operation: 'create upload directory', cause }))
@@ -175,15 +179,25 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode' 
       if (written instanceof Error) return interaction.editReply({ content: written.message })
       paths.push(destination)
     }
+    const taken=await takeChoice(owner,{kind:'upload',sessionId:prompt.sessionId,id,paths,label:'Uploaded'})
+    if (!taken.chosen) return interaction.editReply({content:'This upload was already answered.'})
+    return interaction.editReply({ content: `Uploaded ${paths.length} file(s)` })
+  }
+
+  function finishUpload(sessionId:string,id:string,paths:string[]) {
+    const pending=uploads.get(id)
+    const threadId=bot.store.getState().sessionThreads[sessionId]
+    if(!pending || pending.sessionId!==sessionId || !threadId) return false
     uploads.delete(id)
     clearTimeout(pending.timer)
-    pending.resolve({ paths })
-    bot.eventLoop.dispatch(threadId, { type: 'kimaki.agent-ui-dismiss', id })
-    return interaction.editReply({ content: `Uploaded ${paths.length} file(s)` })
+    pending.resolve({paths})
+    bot.eventLoop.dispatch(threadId,{type:'kimaki.agent-ui-dismiss',id})
+    return true
   }
 
   return {
     request,
+    finishUpload,
     submitUpload,
     stop() {
       unsubscribe()
@@ -251,5 +265,6 @@ choiceKind('buttons', (bot, { sessionId, id, label }) => claimButtons(bot, { ses
 
 export const agentUiRoutes: InteractionRoutes = {
   buttons: { 'action_button:': clickAgentButton, 'file_upload_btn:': clickAgentButton },
-  modals: { 'file_upload_modal:': (bot, interaction) => bot.features.agentUi.submitUpload(interaction) },
+  modals: { 'file_upload_modal:': (bot, interaction) => bot.features.agentUi.submitUpload(interaction,bot) },
 }
+choiceKind('upload',(bot,{id,sessionId,paths,label})=>({chosen:!!sessionId && !!paths && bot.features.agentUi.finishUpload(sessionId,id,paths),label}))

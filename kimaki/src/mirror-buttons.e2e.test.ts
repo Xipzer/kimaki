@@ -64,6 +64,22 @@ async function closed(threadId: string, messageId: string, label: string) {
 
 const choices = (sessionId: string, bot: BotHandle) => runLockRoute(bot, { route: 'buttons', input: { sessionId, buttons: ['Alpha:blue', 'Beta'] }, signal: AbortSignal.timeout(10_000) })
 
+test('upload in the other chat resolves the owner and dismisses both prompts',async()=>{
+  const session=await start('ready-marker upload')
+  const waiting=runLockRoute(discord,{route:'upload-request',input:{sessionId:session.sessionId,prompt:'Logo',maxFiles:1},signal:AbortSignal.timeout(20000)})
+  const find=async(thread:string)=>(await twin.discord.thread(thread).getMessages()).flatMap(buttons).find(id=>id.startsWith('file_upload_btn:'))
+  const id=await waitFor({label:'peer upload button',check:()=>find(session.hubThread)})
+  expect(await find(session.discordThread)).toBe(id)
+  const url='data:text/plain;base64,bG9nbw=='
+  await twin.discord.thread(session.hubThread).user(TEST_USER_ID).submitModal({customId:id.replace('file_upload_btn:','file_upload_modal:'),fields:[],files:[{customId:'files',attachments:[{id:'200000000000009999',filename:'logo.txt',size:4,url,proxy_url:url}]}]})
+  const result=await waiting
+  if(result instanceof Error) throw result
+  const paths=(result.data as {paths?:string[]}).paths
+  if(!paths?.length) throw Error('upload did not reach owner')
+  expect(fs.readFileSync(paths[0]!,'utf8')).toBe('logo')
+  await waitFor({label:'both copies closed',check:async()=>!(await find(session.hubThread)) && !(await find(session.discordThread))})
+},30000)
+
 for (const first of ['discord', 'hub'] as const) {
   test(`a click on the ${first} copy runs once and closes both; the other copy's click sends nothing`, async () => {
     const session = await start(`ready-marker ${first}`)
