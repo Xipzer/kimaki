@@ -127,6 +127,7 @@ export type Bot = {
   hubUrl: string | null
   // Fork: base URL of the Vocorum hub this bot runs on, mirroring or not (hub-threads.ts).
   hubGateway: string | null
+  outbox?: import('./hub-outbox.ts').Outbox
   // Fork: the longest message the transport takes (Discord 2000; a Vocorum hub any length). Unset: Discord's.
   textLimit?: number
   features: BotFeatures

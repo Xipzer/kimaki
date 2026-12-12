@@ -131,9 +131,10 @@ export async function adoptPeerSession(bot: Bot, { sessionId, held }: { sessionI
 }
 
 // `body`: JSON, or a FormData (multipart) or raw bytes as is.
-async function hubPut(bot: Pick<Bot, 'hubUrl' | 'token'>, pathname: string, body: unknown): Promise<boolean> {
+async function hubPut(bot: Pick<Bot, 'hubUrl' | 'token' | 'outbox'>, pathname: string, body: unknown): Promise<boolean> {
   if (!bot.hubUrl) return false
   const raw = body instanceof FormData || body instanceof Uint8Array
+  if (bot.outbox) return (await bot.outbox.put(pathname, 'PUT', raw ? body : JSON.stringify(body))).ok
   const signal = AbortSignal.timeout(30_000)
   // Fork (refused-retry.ts): a hub restart refuses connections briefly; the PUT is idempotent anyway.
   const response = await untilAccepted(() => fetch(`${bot.hubUrl}${pathname}`, {
@@ -169,7 +170,7 @@ export async function cacheVoiceSource(dir: string, messageId: string, id: strin
     })
 }
 
-type HubMirror = Pick<Bot, 'hubUrl' | 'token' | 'peerDataDirs'>
+type HubMirror = Pick<Bot, 'hubUrl' | 'token' | 'peerDataDirs' | 'outbox'>
 type Upload = { id: string; filename: string; content_type?: string; duration_secs?: number; data: Buffer }
 
 async function voiceUpload(bot: HubMirror, prompt: MirroredPrompt): Promise<Upload | null> {
@@ -511,6 +512,7 @@ export async function followPeerPrompt(bot: HubMirror & { effects: Pick<Bot['eff
   if (text === null) {
     mirroredPrompts.delete(messageId)
     await mirrored.written
+    if (bot.outbox) return {followed:(await bot.outbox.put(`/hub/mirror/messages/${messageId}`, 'DELETE')).ok}
     const response = await fetch(`${bot.hubUrl}/hub/mirror/messages/${messageId}`, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch(() => null)
     return { followed: Boolean(response?.ok) }
   }

@@ -32,6 +32,7 @@ import { retryRefused } from './refused-retry.ts'
 import { recoverQueue } from './queue-plan.ts'
 import { closeJournal } from './delivery-store.ts'
 import { hubSender } from './hub-sender.ts'
+import { createOutbox } from './hub-outbox.ts'
 import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
@@ -153,6 +154,10 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(() => opened.close())
   const db = opened.db
 
+  const privateGateway = hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token })
+  const outbox = privateGateway ? createOutbox(options, privateGateway, options.token) : undefined
+  cleanup.defer(() => { hubSender(options).stop(); closeJournal(options) })
+  const transport = retryRefused()
   const discord = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildVoiceStates],
     partials: [Partials.Channel, Partials.Message, Partials.User, Partials.ThreadMember],
@@ -162,7 +167,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
       rejectOnRateLimit: (data) => data.method.toUpperCase() === 'POST' && data.route.endsWith('/commands'),
       // Fork (refused-retry.ts): writes made while the hub restarts arrive late instead of never.
       // Fork (secret-mask.ts): vault values never reach Discord or the hub.
-      makeRequest: ((make) => (url: string, init: Parameters<typeof make>[1]) => make(url, { ...init, body: maskBody(init.body) }))(retryRefused()),
+      makeRequest: ((make) => (url: string, init: Parameters<typeof make>[1]) => make(url, { ...init, body: maskBody(init.body) }))(outbox?.wrap(transport) ?? transport),
       // Fork: keep connections to Discord open between requests (undici closes them after 4 s idle), so typing,
       // sends and edits reuse one instead of a new handshake (and a new Windows NAT port on WSL) each time.
       agent: new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 300_000, connect: { timeout: 20_000 } }),
@@ -196,7 +201,10 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(() => Promise.race([discord.destroy(), sleep(DISCORD_CLOSE_WAIT_MS, undefined, { ref: false })]))
   cleanup.defer(() => options.analytics.flush())
   const store = createBotStore()
-  const privateGateway = hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token })
+  if (outbox) {
+    discord.on(Events.ShardReady, () => hubSender(options).wake())
+    discord.on(Events.ShardResume, () => hubSender(options).wake())
+  }
   const workspace = !!privateGateway && await confirmsWorkspace(privateGateway, options.token)
   const recorder = createEventRecorder({ dataDir: options.dataDir, workspace })
   cleanup.defer(() => recorder.close())
@@ -213,7 +221,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     },
     // Fork: a Vocorum hub takes messages of any length, so replies are not split for Discord there.
     ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
-    ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [] }) }),
+    ...(hubUrl && { mirrorPrompt: mirrorPrompt({ hubUrl, token: options.token, peerDataDirs: options.peerDataDirs ?? [], outbox }) }),
     // Viewed effects come from OpenCode events, so `opencode` below is always set by then.
     markViewed: async ({ sessionId, idle }) => {
       const result = await oc({ opencode }, 'mark session viewed', (client) => client.session.view({ sessionID: sessionId, idle }))
@@ -303,6 +311,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     hubUrl,
     ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     hubGateway: privateGateway,
+    outbox,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
     features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, ingress, boards, items: createWorkspaceItems(), queueMerge: createQueueMerge(), jobs: createJobs(), siteRelay: createSiteRelay(), terminal: createTerminal(), machineStatus: createMachineStatus(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
   }
