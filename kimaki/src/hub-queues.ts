@@ -24,6 +24,7 @@ import { oc } from './bot.ts'
 import { syncCopies } from './discord-copy.ts'
 import { terminalEnabled } from './terminal.ts'
 import { hubJson, hubSender, transient } from './hub-sender.ts'
+import { activityProducer } from './hub-activity.ts'
 
 const logger = createLogger('QUEUES')
 
@@ -61,6 +62,7 @@ function bounded<K, V>(map: Map<K, V>, key: K, value: V) {
 export type HubQueues = ReturnType<typeof createHubQueues>
 
 export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
+  let activity: ReturnType<typeof activityProducer> | undefined
   let bot: Bot | null = null
   let on = false
   let lastSeq = 0
@@ -202,6 +204,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
 
   function hello() {
     if (!bot) return
+    bot.outbox?.setSendOnce(undefined)
     hubSender(bot).wake()
     hubSender(bot).submit('hello', { latest: true, send: handshake })
   }
@@ -209,10 +212,12 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   async function handshake() {
     // Fork (hub-live.ts): the same hello offers the live run feed.
     // Fork (terminal.ts, machine-status.ts): "terminal" only while this machine's own switch is on.
-    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
+    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs', 'send-once', 'activity-v1', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
     if (!response?.ok) return !!response && !transient(response.status)
-    const answer = await response.json().catch(() => null) as { features?: unknown } | null
+    const answer = await response.json().catch(() => null) as { features?: unknown; activityEpoch?:unknown } | null
     if (!answer) return false
+    activity?.start(Array.isArray(answer.features) && answer.features.includes('activity-v1') && answer.activityEpoch)
+    bot!.outbox?.setSendOnce(Array.isArray(answer.features) && answer.features.includes('send-once'))
     on = true
     bot!.features.live.setOn(on && Array.isArray(answer?.features) && answer.features.includes('live'))
     // Fork (jobs.ts): a hub with the job routes draws its own card.
@@ -233,8 +238,19 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const body = { threads: reports.map(({ thread, report }) => ({ thread, ...report, seq: seq() })) }
     const swept = await call('PUT', '/hub/queues', body)
     if (!swept?.ok) return !!swept && !transient(swept.status)
+    const result = await swept.json().catch(()=>null) as {refused?:{thread:string}[]} | null
+    const refused = new Set(result?.refused?.map(item=>item.thread))
+    const prior = new Map(sent)
     sent.clear()
-    for (const { thread, report } of reports) remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false }))
+    for (const { thread, report } of reports) {
+      if (refused.has(thread)) {
+        const before = prior.get(thread)
+        if (before) sent.set(thread,before)
+        changed(thread)
+        continue
+      }
+      remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false }))
+    }
     logger.log(`hub queues: hello accepted, ${reports.length} thread(s) reported`)
     return true
   }
@@ -361,12 +377,17 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
       bot = b
       if (!hubUrl) return () => undefined
       const onReady = () => void hello()
+      activity = activityProducer(b,hello)
       b.discord.on(Events.ShardReady, onReady)
+      b.discord.on(Events.ShardResume, onReady)
+      const reset = () => b.outbox?.setSendOnce(undefined)
+      b.discord.on(Events.ShardDisconnect, reset)
       if (b.discord.isReady()) onReady()
       const off = b.opencode.subscribe(observe)
       let views = b.store.getState().threads
       const unsubscribe = b.store.subscribe((state) => {
         if (state.threads === views) return
+        activity?.changed()
         const before = views
         views = state.threads
         for (const [t, v] of Object.entries(state.threads)) if (before[t]?.inbox !== v.inbox) changed(t)
@@ -375,8 +396,11 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
       poll.unref()
       return () => {
         on = false
+        activity?.stop()
         hubSender(b).stop()
         b.discord.off(Events.ShardReady, onReady)
+        b.discord.off(Events.ShardResume, onReady)
+        b.discord.off(Events.ShardDisconnect, reset)
         off(); unsubscribe(); clearInterval(poll)
         for (const t of timers.values()) clearTimeout(t)
         timers.clear()
