@@ -212,7 +212,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
   async function handshake() {
     // Fork (hub-live.ts): the same hello offers the live run feed.
     // Fork (terminal.ts, machine-status.ts): "terminal" only while this machine's own switch is on.
-    const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs', 'send-once', 'activity-v1', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
+    const response = await call('POST', '/hub/hello', { features: ['delivery', 'delivery-v1', 'live', 'jobs', 'send-once', 'activity-v1', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
     if (!response?.ok) return !!response && !transient(response.status)
     const answer = await response.json().catch(() => null) as { features?: unknown; activityEpoch?:unknown } | null
     if (!answer) return false

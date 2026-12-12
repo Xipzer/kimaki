@@ -11,25 +11,34 @@ import { Events, type Client } from 'discord.js'
 import type { Route } from './routes.ts'
 
 export type Delivery = 'queue' | 'fork'
+export type Obligation = { id:string; revision:number }
+export type Capture = { delivery?:Delivery; obligation?:Obligation }
 
 const KEEP = 1000
 
 export function createDeliveries() {
-  const byMessage = new Map<string, Delivery>()
+  const byMessage = new Map<string, Capture>()
   return {
     watch(discord: Pick<Client, 'on' | 'off'>) {
       const onRaw = (packet: { t?: unknown; d?: unknown }) => {
         if (packet.t !== 'MESSAGE_CREATE' || !packet.d || typeof packet.d !== 'object') return
-        const { id, delivery } = packet.d as { id?: unknown; delivery?: unknown }
-        if (typeof id !== 'string' || (delivery !== 'queue' && delivery !== 'fork')) return
-        byMessage.set(id, delivery)
+        const { id, delivery, obligation } = packet.d as { id?: unknown; delivery?: unknown; obligation?: Obligation }
+        if (typeof id !== 'string') return
+        const captured: Capture = {}
+        if (delivery === 'queue' || delivery === 'fork') captured.delivery = delivery
+        if (typeof obligation?.id === 'string' && obligation.id && Number.isSafeInteger(obligation.revision) && obligation.revision>=0) {
+          captured.obligation = { id:obligation.id, revision:obligation.revision }
+        }
+        if (!captured.delivery && !captured.obligation) return
+        byMessage.set(id, captured)
         if (byMessage.size > KEEP) byMessage.delete(byMessage.keys().next().value!)
       }
       discord.on(Events.Raw, onRaw)
       return () => void discord.off(Events.Raw, onRaw)
     },
+    capture(messageId:string):Capture { return byMessage.get(messageId) ?? {} },
     of(messageId: string): Delivery | undefined {
-      return byMessage.get(messageId)
+      return byMessage.get(messageId)?.delivery
     },
   }
 }

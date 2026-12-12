@@ -1,0 +1,45 @@
+import {EventEmitter} from 'node:events'
+import {Events} from 'discord.js'
+import {test,expect,vi} from 'vitest'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {obligationReceipt} from './obligation.ts'
+import {closeJournal} from './delivery-store.ts'
+import {hubSender} from './hub-sender.ts'
+import {createDeliveries} from './delivery.ts'
+
+test('lost ack is replayed from disk and only a new revision can enter again',async()=>{
+  const dataDir=mkdtempSync(join(tmpdir(),'obligation-'))
+  const bot={dataDir,hubGateway:'https://hub.invalid'} as never
+  const bodies:unknown[]=[]
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch',async (_:string,init:RequestInit)=>{
+    bodies.push(JSON.parse(String(init.body)))
+    if (bodies.length===1) throw Error('lost')
+    return new Response(null,{status:409})
+  })
+  try {
+    const enter=(revision:number)=>obligationReceipt(bot,{id:'one',revision},'m','t')
+    enter(1)!('s')
+    await vi.advanceTimersByTimeAsync(5)
+    hubSender(bot).stop();closeJournal(bot)
+    expect(enter(1)).toBeNull()
+    await vi.advanceTimersByTimeAsync(5000)
+    const ack={messageId:'m',threadId:'t',sessionId:'s',revision:1,outcome:'accepted'}
+    expect(bodies).toEqual([ack,ack])
+    expect(enter(2)).toBeTypeOf('function')
+  } finally {hubSender(bot).stop();closeJournal(bot);vi.unstubAllGlobals();vi.useRealTimers();rmSync(dataDir,{recursive:true})}
+})
+
+test('capture choice and revision before a busy thread waits through a gateway burst',()=>{
+  const socket=new EventEmitter()
+  const deliveries=createDeliveries()
+  deliveries.watch(socket as never)
+  socket.emit(Events.Raw,{t:'MESSAGE_CREATE',d:{id:'first',delivery:'fork',obligation:{id:'o',revision:1}}})
+  const captured=deliveries.capture('first')
+  for(let i=0;i<1100;i++) socket.emit(Events.Raw,{t:'MESSAGE_CREATE',d:{id:String(i),delivery:'queue'}})
+  expect(captured).toEqual({delivery:'fork',obligation:{id:'o',revision:1}})
+  socket.emit(Events.Raw,{t:'MESSAGE_CREATE',d:{id:'first',obligation:{id:'o',revision:2}}})
+  expect(deliveries.capture('first')).toEqual({delivery:undefined,obligation:{id:'o',revision:2}})
+})
