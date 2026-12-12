@@ -9,6 +9,7 @@ import { runLockRoute } from './lock-routes.ts'
 import type { BotHandle } from './main.ts'
 import { send } from './prompt.ts'
 import {createSleep,cancelSleep} from './sleeps.ts'
+import {scriptedTurn} from './test/harness.ts'
 import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
 
 const dataDiscord = tempDataDir()
@@ -19,7 +20,8 @@ let discord: BotHandle
 let hub: BotHandle
 
 beforeAll(async () => {
-  ;[server, twin] = await Promise.all([startOpencodeTestServer({ matchers: [
+  ;[server, twin] = await Promise.all([startOpencodeTestServer({ permissions:[{action:'shell',resource:'echo guarded*',effect:'ask'}],matchers: [
+    ...scriptedTurn({marker:'guarded-marker',steps:[{id:'call-guard',tool:'shell',input:{command:'echo guarded-check',description:'Guarded echo'}}],finalText:'Guard complete.'}),
     { id: 'ready', priority: 100, when: { latestUserTextIncludes: 'ready-marker' }, then: { parts: textParts('Ready.') } },
     { id: 'click', priority: 200, when: { latestUserTextIncludes: 'User clicked:' }, then: { parts: textParts('Choice noted.') } },
   ] }), startTwin()])
@@ -64,6 +66,36 @@ async function closed(threadId: string, messageId: string, label: string) {
 }
 
 const choices = (sessionId: string, bot: BotHandle) => runLockRoute(bot, { route: 'buttons', input: { sessionId, buttons: ['Alpha:blue', 'Beta'] }, signal: AbortSignal.timeout(10_000) })
+
+test('one native question answered on the hub closes both selects and rejects a second reply',async()=>{
+  const s=await start('ready-marker question')
+  const client=await server.client()
+  const form=await client.session.form.create({sessionID:s.sessionId,title:'Which colour?',fields:[{key:'colour',type:'string',required:true,custom:false,options:[{label:'Red',value:'red'},{label:'Blue',value:'blue'}]}]})
+  const select=async(thread:string)=>{
+    for(const m of await twin.discord.thread(thread).getMessages()) for(const row of m.components??[]) if(row.type===ComponentType.ActionRow) for(const item of row.components) if(item.type===ComponentType.StringSelect && item.custom_id.includes(form.id))return {messageId:m.id,customId:item.custom_id}
+  }
+  const chosen=await waitFor({label:'form on hub',check:()=>select(s.hubThread)})
+  await waitFor({label:'form on Discord',check:()=>select(s.discordThread)})
+  await twin.discord.thread(s.hubThread).user(TEST_USER_ID).selectMenu({...chosen,values:['0']})
+  await waitFor({label:'both selects gone',check:async()=>!(await select(s.discordThread)) && !(await select(s.hubThread))})
+  const ids={sessionID:s.sessionId,formID:form.id}
+  await expect(client.session.form.reply({...ids,answer:{colour:'blue'}})).rejects.toBeDefined()
+  expect((await client.session.form.get(ids)).state).toMatchObject({status:'answered',answer:{colour:'red'}})
+},40000)
+
+test('one permission decision closes both copies',async()=>{
+  const s=await start('ready-marker permission')
+  const client=await server.client()
+  await client.session.prompt({sessionID:s.sessionId,text:'guarded-marker'})
+  const find=async(thread:string)=>{
+    for(const m of await twin.discord.thread(thread).getMessages())for(const customId of buttons(m))if(customId.startsWith('perm:'))return {messageId:m.id,customId}
+  }
+  const item=await waitFor({label:'permission on Discord',check:()=>find(s.discordThread)})
+  await waitFor({label:'permission on hub',check:()=>find(s.hubThread)})
+  await twin.discord.thread(s.discordThread).user(TEST_USER_ID).clickButton(item)
+  await waitFor({label:'permission gone on both',check:async()=>!(await find(s.hubThread)) && !(await find(s.discordThread))})
+  expect(await client.permission.list({sessionID:s.sessionId})).toHaveLength(0)
+},40000)
 
 test('cancel on the other chat reaches the planned sleep on the owner',async()=>{
   const {sessionId}=await start('ready-marker sleep')
