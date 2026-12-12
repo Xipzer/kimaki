@@ -151,14 +151,19 @@ export async function prompt(
     .flatMap((pending) => pending.buttons ? pending.buttons.map((item) => `button "${item.label}"`.slice(0, 80)) : ['file upload request'])
     .slice(0, 10)
   const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(interrupted && { interrupted }), ...(dismissedButtons.length > 0 && { dismissedButtons }), ...(bot.home && { home: bot.home }) }
+  // OpenCode filters empty turns before the plugin can add the attachment
+  // paths. A captionless video then leaves the previous assistant reply last.
+  // An inline image already supplies a user part. Only add a text part when
+  // the attachment list is carried entirely in metadata.
+  const captionless = !text.trim() && attachments.length > 0 && attached.length === 0
   const next: Submission = {
       sessionID: sessionId,
       id,
-      text,
+      text: captionless ? '[Attachment without a caption]' : text,
       files: attached,
       ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill })) }),
       delivery,
-      metadata: { discord: { ...discord, ...(bot.mentions && {mentionId:bot.mentions.forAgent(author.id)}), ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
+      metadata: { discord: { ...discord, ...(captionless && {captionless:true}), ...(bot.mentions && {mentionId:bot.mentions.forAgent(author.id)}), ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
   }
   const result = replaces ? await replaceQueued(bot, { sessionID: sessionId, replacements: [{ old: replaces, next }] })
     : await oc(bot, 'session.prompt', client => client.session.prompt(next))

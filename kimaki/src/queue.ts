@@ -92,7 +92,7 @@ export function inputFields({ payload, channelId, home = null }: { payload: { te
   }
   const voiceNote = readVoiceNote(discord['voiceNote'])
   // A btw prompt contains routing instructions. The person's message is only the transcript.
-  const text = voiceNote?.transcript ?? stripTurnContext(payload.text)
+  const text = voiceNote?.transcript ?? (discord['captionless'] === true ? '' : stripTurnContext(payload.text))
   // Fork (mirror.ts): typed on the other chat of a mirrored session; its message is not in this one.
   const from = discord['home']
   if (home && typeof from === 'string' && from !== home) {

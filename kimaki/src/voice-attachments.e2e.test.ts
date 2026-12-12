@@ -100,6 +100,19 @@ async function newThread(send: () => Promise<unknown>) {
   return discord.channel(channelId).waitForThread({ timeout: 8_000, predicate: (thread) => !before.has(thread.id) })
 }
 
+test('a captionless path-only video after an assistant reply reaches the provider as a user message', async () => {
+  const thread = await newThread(() => twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({ content: 'Start order-start' }))
+  await waitForFooter({discord:twin.discord,threadId:thread.id})
+  const count = server.model.requests.length
+  await twin.discord.thread(thread.id).user(TEST_USER_ID).sendMessage({content:'',attachments:[{
+    id:'110',filename:'fixture.mp4',size:4,url:'data:video/mp4;base64,dmlkZQ==',proxy_url:'',content_type:'video/mp4',
+  }]})
+  await waitForFooter({discord:twin.discord,threadId:thread.id,count:2})
+  const request=server.model.requests.slice(count).at(-1)!
+  expect(JSON.parse(request.raw).at(-1).role).toBe('user')
+  expect(request.latestUserText).toContain('fixture.mp4')
+})
+
 test('image and text attachments reach the model as files', async () => {
   const thread = await newThread(() =>
     twin.discord.channel(twin.channelId).user(TEST_USER_ID).sendMessage({
