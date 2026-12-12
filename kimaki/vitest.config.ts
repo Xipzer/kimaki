@@ -11,7 +11,9 @@
 import os from 'node:os'
 import { defineConfig } from 'vitest/config'
 
-const workers = Number(process.env['KIMAKI_TEST_WORKERS']) || Math.max(2, Math.floor(os.availableParallelism() / 3))
+// Fork: VITEST_MAX_WORKERS bounds this suite too (the one variable the hub's suites read), and
+// the default is a quarter of the cores, as theirs.
+const workers = Number(process.env['KIMAKI_TEST_WORKERS']) || Number(process.env['VITEST_MAX_WORKERS']) || Math.max(2, Math.floor(os.availableParallelism() / 4))
 
 export default defineConfig({
   test: {
