@@ -367,6 +367,9 @@ export function reduce({ view, event, prefs }: { view: ThreadView; event: Thread
   view: ThreadView
   effects: Effect[]
 } {
+  // Text renders from text.ended. A token is not a change of run state or a
+  // reason to invalidate a snapshot (and copy the entire thread table).
+  if (event.type === 'session.text.delta' || event.type === 'session.step.streamed') return { view, effects: [] }
   const effects: Effect[] = []
   const emit: Emit = (effect) => void effects.push(effect)
   const next = produce(view, (draft) => {

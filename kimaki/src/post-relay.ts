@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { readState, saveState } from './fork-state.ts'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Message } from 'discord.js'
@@ -35,7 +36,7 @@ const settingFile = (dataDir: string) => path.join(dataDir, 'post-relay.json')
 
 export function relayOn(dataDir: string): boolean {
   try {
-    return (JSON.parse(fs.readFileSync(settingFile(dataDir), 'utf8')) as { on?: unknown }).on === true
+    return readState(settingFile(dataDir)).on === true
   } catch {
     return false
   }
@@ -47,7 +48,7 @@ function relayKnown(dataDir: string): boolean {
 }
 
 export function setRelay(dataDir: string, on: boolean): { on: boolean } {
-  fs.writeFileSync(settingFile(dataDir), `${JSON.stringify({ on })}\n`, { mode: 0o600 })
+  saveState(settingFile(dataDir), {on})
   return { on }
 }
 
@@ -102,8 +103,9 @@ const postsFile = (dataDir: string) => path.join(dataDir, 'posts.json')
 
 function readPosts(dataDir: string): Record<string, PostRecord> {
   try {
-    return JSON.parse(fs.readFileSync(postsFile(dataDir), 'utf8')) as Record<string, PostRecord>
-  } catch {
+    return readState(postsFile(dataDir)) as Record<string, PostRecord>
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
     return {}
   }
 }
@@ -111,7 +113,7 @@ function readPosts(dataDir: string): Record<string, PostRecord> {
 function writePosts(dataDir: string, posts: Record<string, PostRecord>) {
   const now = Date.now()
   const kept = Object.fromEntries(Object.entries(posts).filter(([, record]) => now - record.at < KEEP_MS))
-  fs.writeFileSync(postsFile(dataDir), `${JSON.stringify(kept)}\n`, { mode: 0o600 })
+  saveState(postsFile(dataDir), kept)
 }
 
 // Marks the post chosen here (synchronous: two clicks in this process cannot both win) and closes this bot's copy.

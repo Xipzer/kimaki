@@ -7,6 +7,7 @@
 //
 // A session that both bots of a machine show (Discord and a Vocorum hub) is one row: ask either bot.
 
+import { readState, saveState } from './fork-state.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -37,7 +38,7 @@ const ROLES_FILE = 'thread-roles.json'
 
 function readRoles(dataDir: string): Record<string, string> {
   try {
-    const value: unknown = JSON.parse(fs.readFileSync(path.join(dataDir, ROLES_FILE), 'utf8'))
+    const value: unknown = readState(path.join(dataDir, ROLES_FILE))
     return value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : {}
   } catch {
     return {}
@@ -49,7 +50,7 @@ export function saveRole(dataDir: string, sessionId: string, role: string | null
   const roles = readRoles(dataDir)
   if (role === null) delete roles[sessionId]
   else roles[sessionId] = role
-  fs.writeFileSync(path.join(dataDir, ROLES_FILE), JSON.stringify(roles), { mode: 0o600 })
+  saveState(path.join(dataDir, ROLES_FILE), roles)
 }
 
 // Role lines as the hub has them (also those set on a device), by session: a bot on a hub reads
