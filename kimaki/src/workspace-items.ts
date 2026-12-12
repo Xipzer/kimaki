@@ -30,6 +30,7 @@ import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
 import { briefingFiles, briefingMessage, briefingTurn, claimBriefing, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
+import { resumeAnswers } from './briefing-outbox.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -695,6 +696,7 @@ export function createWorkspaceItems({ delayMs = 10_000, retryMs = 60_000 }: { d
 
   // Watches again what was bound before the restart.
   function start(bot: Bot): () => void {
+    resumeAnswers(bot)
     try {
       const saved: unknown = JSON.parse(fs.readFileSync(boundFile(bot), 'utf8'))
       for (const [key, entry] of saved && typeof saved === 'object' ? Object.entries(saved) : []) {

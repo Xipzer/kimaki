@@ -314,6 +314,7 @@ test('fork: a Workspace item reaches the hub through the bot that is on it, and 
 
 test('fork: a Briefing goes to the hub as briefing (an older hub: ask in the chat; no hub: posted in the chat alone), and Discord answers it with selects or the stepper', async () => {
   const answers: unknown[] = []
+  let answerStatus=409
   const [discordThread, sessionId] = Object.entries(discord.store.getState().roots).find(([, session]) => threadOf(hub, session))!
   const taken: Array<{ kind: unknown; type: unknown; body: string }> = []
   let version = 0
@@ -327,7 +328,10 @@ test('fork: a Briefing goes to the hub as briefing (an older hub: ask in the cha
       const answer = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
       if (req.url === '/kimaki/workspace.copy') return void hub.features.items.copy(onHub, JSON.parse(body)).then((result) => (result instanceof Error ? answer(400, { error: result.message }) : answer(200, result)))
       if (req.url === '/kimaki/briefing.answers') return void runLockRoute(onHub,{route:'briefing.answers',input:JSON.parse(body),signal:AbortSignal.timeout(5000)}).then(r=>r instanceof Error ? answer(400,{}) : answer(200,r))
-      if (req.url?.endsWith('/items/needs-you/answers')) { answers.push(JSON.parse(body));return void answer(200,JSON.parse(body)) }
+      if (req.url?.endsWith('/items/needs-you/answers')) {
+        if(answerStatus!==200) return void answer(answerStatus,{})
+        answers.push(JSON.parse(body));return void answer(200,JSON.parse(body))
+      }
       if (!req.url?.startsWith('/hub/workspace/')) return void answer(404, { message: 'Not found' })
       taken.push({ kind: req.headers['x-ws-kind'], type: req.headers['content-type'], body })
       if (old && req.headers['x-ws-kind'] === 'briefing') return void answer(400, { error: 'x-ws-kind must be one of html, doc, site' })
@@ -369,7 +373,15 @@ test('fork: a Briefing goes to the hub as briefing (an older hub: ask in the cha
     await user.selectMenu({ messageId: posted.id, customId: 'brief:pick:needs-you:0', values: ['c0'] })
     await user.selectMenu({ messageId: posted.id, customId: 'brief:pick:needs-you:1', values: ['m1'] })
     await user.clickButton({ messageId: posted.id, customId: 'brief:send:needs-you' })
+    await waitFor({label:'conflict refused',check:async()=>(await thread.text()).includes('already being sent')})
+    expect(await thread.text()).not.toContain('Answers to Needs you (2 answered)')
+    answerStatus=503
+    await user.clickButton({messageId:posted.id,customId:'brief:send:needs-you'})
     await waitFor({ label: 'the answers as a turn', timeout: 15_000, check: async () => ((await thread.text()).includes('Answers to Needs you (2 answered)') ? true : null) })
+    expect(answers).toHaveLength(0)
+    answerStatus=200
+    await waitFor({label:'saved after recovery',check:async()=>answers.length===1})
+    expect((await thread.text()).split('Answers to Needs you (2 answered)')).toHaveLength(2)
     expect(answers).toEqual([expect.objectContaining({v:1,briefing:'briefing',user_id:TEST_USER_ID,picks:expect.any(Object),answers:expect.any(Array),text:expect.any(String)})])
     await waitFor({label:'Discord controls closed',check:async()=>ids((await shown())[0]!).length===0})
 

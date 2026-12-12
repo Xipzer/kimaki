@@ -29,7 +29,7 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
-import { askPeers } from './mirror.ts'
+import { recordAnswers,queueAnswers,unavailable } from './briefing-outbox.ts'
 import { choiceKind, takeChoice } from './mirror-choice.ts'
 
 const logger = createLogger('BRIEFING')
@@ -378,13 +378,17 @@ async function sendAnswers(bot: Bot, interaction: ButtonInteraction, c: Context)
   await (ephemeral ? interaction.update({ content: `Sending your answers…\n\n${NOTE}`, components: [] }) : interaction.deferReply({ flags: MessageFlags.Ephemeral }))
   const sessionId=bot.store.getState().roots[interaction.channelId]
   if(!sessionId) return interaction.editReply({content:'This session is no longer available.'})
+  const entry={sessionId,item:c.item,body}
+  let pending=false
   if(bot.peerDataDirs.length){
-    const result=await askPeers<{status:number}>(bot,'briefing.answers',{sessionId,item:c.item,body})
+    const result=await recordAnswers(bot,entry)
     if(result?.status===409) return interaction.editReply({content:'These answers are already being sent or the Briefing has changed.'})
-    if(result?.status!==200) return interaction.editReply({content:'Could not save your answers in Vocorum. Your selections are kept. Try again.'})
+    pending=unavailable(result)
+    if(!pending && result?.status!==200) return interaction.editReply({content:'Could not save your answers in Vocorum. Your selections are kept. Try again.'})
   }
   const claimed=await claimBriefing(bot,sessionId,c.item,c.entry.v,form.id)
   if(!claimed.chosen) return interaction.editReply({content:'Already sent.'})
+  if(pending) queueAnswers(bot,entry)
   const result = await send(bot, { threadId: interaction.channelId, prompt, user: [interaction.user.id] }, { localOnly: true, username: interaction.user.username })
   const said = result instanceof Error ? `Not sent: ${result.message}` : `Sent to the agent.\n\n${NOTE}`
   if (!(result instanceof Error)) {
