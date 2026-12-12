@@ -41,7 +41,7 @@ export function createOutbox(owner: {dataDir:string}, hub: string, token: string
   // its create is offline, but cannot jump ahead of a slow attachment read.
   const writing = new Map<string, Promise<void>>()
   function put(route:string, method:string, input?: string | FormData | Uint8Array) {
-    const lane = `out:${route.match(/\/channels\/(\d+)\/messages/)?.[1] ?? route}`
+    const lane = `out:${route.match(/\/channels\/(\d+)\/messages/)?.[1] ?? route.split('?')[0]}`
     const answer = Promise.withResolvers<Response>()
     const save = async () => {
       const record = await encode(route, method, input)
