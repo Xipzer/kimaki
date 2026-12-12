@@ -29,7 +29,7 @@ import { ActivityType, ChannelType, Events, Routes, type AnyThreadChannel, type 
 
 import { oc, readMarker, textChannel, type Bot, type SessionMarker } from './bot.ts'
 import { discordSource, getJson } from './hub-icons.ts'
-import { untilAccepted } from './refused-retry.ts'
+import { hubJson, hubRequest } from './hub-sender.ts'
 import { isCaptionlessUpload, replayPeerMedia, type MirroredPrompt } from './queue.ts'
 import { hubHasUpload, originalImageType, readIngressFile } from './mirror-files.ts'
 import { attachmentName, sourceId } from './voice-note.ts'
@@ -135,14 +135,11 @@ async function hubPut(bot: Pick<Bot, 'hubUrl' | 'token' | 'outbox'>, pathname: s
   if (!bot.hubUrl) return false
   const raw = body instanceof FormData || body instanceof Uint8Array
   if (bot.outbox) return (await bot.outbox.put(pathname, 'PUT', raw ? body : JSON.stringify(body))).ok
-  const signal = AbortSignal.timeout(30_000)
-  // Fork (refused-retry.ts): a hub restart refuses connections briefly; the PUT is idempotent anyway.
-  const response = await untilAccepted(() => fetch(`${bot.hubUrl}${pathname}`, {
+  const response = await hubRequest(bot.token, `${bot.hubUrl}${pathname}`, {
     method: 'PUT',
-    headers: { authorization: `Bot ${bot.token}`, ...(!raw && { 'content-type': 'application/json' }), ...(body instanceof Uint8Array && { 'content-type': 'application/octet-stream' }) },
+    headers: { ...(!raw && { 'content-type': 'application/json' }), ...(body instanceof Uint8Array && { 'content-type': 'application/octet-stream' }) },
     body: raw ? (body as FormData | Uint8Array) : JSON.stringify(body),
-    signal,
-  }), signal).catch((error: Error) => error)
+  }, 30_000).catch((error: Error) => error)
   if (response instanceof Error || !response.ok) {
     logger.warn(`hub PUT ${pathname} failed: ${response instanceof Error ? response.message : `${response.status} ${(await response.text().catch(() => '')).slice(0, 200)}`}`)
     return false
@@ -474,14 +471,14 @@ export function threadForMirror(thread: AnyThreadChannel): Record<string, unknow
 }
 
 // The hub-side bot's part: the channel as the other chat's bot saw it goes to the hub's mirror.
-export async function mirrorChannel(bot: Pick<Bot, 'hubUrl' | 'token'>, channel: Record<string, unknown>): Promise<{ mirrored: boolean }> {
+export async function mirrorChannel(bot: Pick<Bot, 'hubUrl' | 'token' | 'outbox'>, channel: Record<string, unknown>): Promise<{ mirrored: boolean }> {
   const id = channel['id']
   if (!bot.hubUrl || typeof id !== 'string' || !/^\d{1,20}$/.test(id)) return { mirrored: false }
   // `known=1`: only a channel the hub already has is written (404 otherwise, nothing made). A hub
   // from before 5 Dec 2026 ignores it and would create the thread.
-  const response = await fetch(`${bot.hubUrl}/hub/mirror/channels/${id}?known=1`, {
-    method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(channel), signal: AbortSignal.timeout(30_000),
-  }).catch((error: Error) => error)
+  const route = `/hub/mirror/channels/${id}?known=1`
+  const response = await (bot.outbox?.put(route, 'PUT', JSON.stringify(channel)) ??
+    hubJson(bot.token, `${bot.hubUrl}${route}`, channel, 'PUT', 30_000)).catch((error: Error) => error)
   if (response instanceof Error || (!response.ok && response.status !== 404)) logger.warn(`hub mirror of channel ${id} failed: ${response instanceof Error ? response.message : response.status}`)
   return { mirrored: !(response instanceof Error) && response.ok }
 }
@@ -513,7 +510,7 @@ export async function followPeerPrompt(bot: HubMirror & { effects: Pick<Bot['eff
     mirroredPrompts.delete(messageId)
     await mirrored.written
     if (bot.outbox) return {followed:(await bot.outbox.put(`/hub/mirror/messages/${messageId}`, 'DELETE')).ok}
-    const response = await fetch(`${bot.hubUrl}/hub/mirror/messages/${messageId}`, { method: 'DELETE', headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(30_000) }).catch(() => null)
+    const response = await hubRequest(bot.token, `${bot.hubUrl}/hub/mirror/messages/${messageId}`, { method: 'DELETE' }, 30_000).catch(() => null)
     return { followed: Boolean(response?.ok) }
   }
   const { threadId, prompt } = mirrored

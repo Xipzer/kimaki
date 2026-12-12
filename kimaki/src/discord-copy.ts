@@ -19,6 +19,7 @@ import { oc, readMarker, type Bot } from './bot.ts'
 import { createLogger } from './logger.ts'
 import { fanOutToPeers } from './mirror.ts'
 import { readState, saveState } from './fork-state.ts'
+import { hubJson, hubRequest } from './hub-sender.ts'
 
 const logger = createLogger('COPY')
 
@@ -94,12 +95,12 @@ export async function knownCopies(bot: Bot): Promise<ThreadCopy[]> {
 
 // Hub side: tell the hub. A pair it refuses (a thread it does not know or not of our servers, a copy in another channel)
 // is left out, not the rest.
-export async function sendCopies(bot: Pick<Bot, 'hubGateway' | 'token'>, copies: readonly ThreadCopy[]): Promise<number> {
+export async function sendCopies(bot: Pick<Bot, 'hubGateway' | 'token' | 'outbox'>, copies: readonly ThreadCopy[]): Promise<number> {
   if (!bot.hubGateway || copies.length === 0) return 0
   const put = async (batch: readonly ThreadCopy[]) => {
-    const response = await fetch(`${bot.hubGateway}/hub/mirror/thread-copies`, {
-      method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ copies: batch }), signal: AbortSignal.timeout(30_000),
-    }).catch(() => null)
+    const route = '/hub/mirror/thread-copies'
+    const response = await (bot.outbox?.put(route, 'PUT', JSON.stringify({ copies: batch })) ??
+      hubJson(bot.token, `${bot.hubGateway}${route}`, { copies: batch }, 'PUT', 30_000)).catch(() => null)
     const body = (await response?.json().catch(() => null)) as { added?: unknown; message?: unknown; error?: unknown } | null
     const said = String(body?.message ?? body?.error ?? '')
     return { response, added: typeof body?.added === 'number' ? body.added : 0, said }
@@ -196,7 +197,7 @@ export function startCopySettings(bot: Bot): () => void {
   const hub = bot.hubGateway
   const send = (settings: CopySettings) => fanOutToPeers(bot, 'copy.settings', { settings })
   const load = async () => {
-    const response = await fetch(`${hub}/hub/discord-copy`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null)
+    const response = await hubRequest(bot.token, `${hub}/hub/discord-copy`).catch(() => null)
     const settings = response?.ok ? parseCopySettings(await response.json().catch(() => null)) : null
     if (settings) send(settings)
     else logger.warn(`Discord copy settings not read (${response ? `HTTP ${response.status}` : 'no answer'}); the Discord side keeps its last ones`)
@@ -237,6 +238,6 @@ export async function pullCopySettings(bot: Bot): Promise<void> {
 // Hub side, for `copy.read`: the settings as the hub has them now.
 export async function readCopySettings(bot: Bot): Promise<CopySettings | null> {
   if (!bot.hubGateway) return of(bot).settings
-  const response = await fetch(`${bot.hubGateway}/hub/discord-copy`, { headers: { authorization: `Bot ${bot.token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null)
+  const response = await hubRequest(bot.token, `${bot.hubGateway}/hub/discord-copy`).catch(() => null)
   return response?.ok ? parseCopySettings(await response.json().catch(() => null)) : null
 }
