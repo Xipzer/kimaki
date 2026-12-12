@@ -8,21 +8,48 @@ export type Receipt = (sessionId:string|null, reason?:string)=>void
 // The hub owns the retry cursor. Its repeat replays a saved receipt, never
 // another prompt. Keep the receipt even when the hub accepted it.
 export function obligationReceipt(bot: Bot, obligation: Obligation | undefined, messageId:string, threadId:string):Receipt | null {
-  if (!obligation || !bot.hubGateway) return ()=>{}
+  if (!bot.hubGateway) return ()=>{}
+  const db=journal(bot)
+  // The same message may cross a rollback with and without an obligation.
+  // Only a successful handoff suppresses plain retries. A deliberately reopened
+  // revision of the same obligation still gets its own outcome.
+  const messageKey=JSON.stringify(['accepted',threadId,messageId])
+  const read=db.prepare('SELECT result FROM receipts WHERE id=?')
+  const accepted=read.get(messageKey)
+  const keep=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?)')
+  if (!obligation) {
+    if (accepted) return null
+    return (sessionId,reason)=>{
+      if (!reason) keep.run(messageKey,JSON.stringify({sessionId}))
+    }
+  }
   const {id,revision}=obligation
   const key=JSON.stringify(['delivery',id,revision])
-  const db=journal(bot)
   const post=(body:unknown)=>hubSender(bot).submit(key,{send:async()=>{
     const response=await hubJson(bot.token,`${bot.hubGateway}/hub/delivery/${encodeURIComponent(id)}/ack`,body,'POST')
     return response.ok || [400,404,409].includes(response.status)
   }})
-  const saved=db.prepare('SELECT result FROM receipts WHERE id=?').get(key)
+  const saved=read.get(key)
   if(saved){
     post(JSON.parse(String(saved.result)))
     return null
   }
-  return (sessionId,reason)=>{
+  const finish:Receipt = (sessionId,reason)=>{
     const body={messageId,threadId,sessionId,revision,outcome:reason?'undelivered':'accepted',...(reason && {reason})}
-    if(db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?)').run(key,JSON.stringify(body)).changes) post(body)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!reason) keep.run(messageKey,JSON.stringify({sessionId,id,revision}))
+      keep.run(key,JSON.stringify(body))
+      db.exec('COMMIT')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+    post(body)
   }
+  if (accepted) {
+    const prior=JSON.parse(String(accepted.result))
+    if (prior.id !== id || prior.revision >= revision) {
+      finish(prior.sessionId)
+      return null
+    }
+  }
+  return finish
 }

@@ -29,7 +29,7 @@ export function createDeliveries() {
         if (typeof obligation?.id === 'string' && obligation.id && Number.isSafeInteger(obligation.revision) && obligation.revision>=0) {
           captured.obligation = { id:obligation.id, revision:obligation.revision }
         }
-        if (!captured.delivery && !captured.obligation) return
+        if (!captured.delivery && !captured.obligation) { byMessage.delete(id); return }
         byMessage.set(id, captured)
         const channelId = (packet.d as {channel_id?:unknown}).channel_id
         if (captured.obligation && typeof channelId === 'string') onOwed?.(channelId,id,captured)

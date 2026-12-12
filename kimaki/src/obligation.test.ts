@@ -10,6 +10,28 @@ import {hubSender} from './hub-sender.ts'
 import {createDeliveries} from './delivery.ts'
 import {createIngress} from './ingress.ts'
 
+test.each([true,false])('rollback replay enters once across restart (plain first: %s)',async plainFirst=>{
+  const dataDir=mkdtempSync(join(tmpdir(),'rollback-'))
+  const bot={dataDir,hubGateway:'https://hub.invalid'} as never
+  const bodies:unknown[]=[]
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch',async (_:string,init:RequestInit)=>{bodies.push(JSON.parse(String(init.body)));return Response.json({})})
+  const run=vi.fn()
+  const deliver=(plain:boolean)=>{
+    const receipt=obligationReceipt(bot,plain?undefined:{id:'owed',revision:1},'msg','thread')
+    if(receipt){run();receipt('original')}
+  }
+  try {
+    deliver(plainFirst)
+    await vi.advanceTimersByTimeAsync(10)
+    hubSender(bot).stop();closeJournal(bot)
+    deliver(!plainFirst)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(run).toHaveBeenCalledOnce()
+    expect(bodies).toEqual([{messageId:'msg',threadId:'thread',sessionId:'original',revision:1,outcome:'accepted'}])
+  } finally {hubSender(bot).stop();closeJournal(bot);vi.unstubAllGlobals();vi.useRealTimers();rmSync(dataDir,{recursive:true})}
+})
+
 test('no project answers undelivered, raw-only replay answers the same without fetching', async()=>{
   const dataDir=mkdtempSync(join(tmpdir(),'owed-'))
   const discord=new EventEmitter()
