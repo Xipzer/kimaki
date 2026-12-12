@@ -18,6 +18,7 @@ import { Events } from 'discord.js'
 import { oc, readMarker, type Bot } from './bot.ts'
 import { createLogger } from './logger.ts'
 import { fanOutToPeers } from './mirror.ts'
+import { readState, saveState } from './fork-state.ts'
 
 const logger = createLogger('COPY')
 
@@ -51,7 +52,7 @@ export function resolveCopy(settings: CopySettings | null, { thread, channel }: 
 const settingsFile = (dataDir: string) => path.join(dataDir, 'discord-copy.json')
 function loadSaved(dataDir: string): CopySettings | null {
   try {
-    return parseCopySettings(JSON.parse(fs.readFileSync(settingsFile(dataDir), 'utf8')))
+    return parseCopySettings(readState(settingsFile(dataDir)))
   } catch {
     return null
   }
@@ -62,7 +63,7 @@ function hubMap(bot: Pick<Bot, 'dataDir'>): Map<string, HubIds> {
   const entry = of(bot)
   if (!entry.map) {
     try {
-      entry.map = new Map(Object.entries(JSON.parse(fs.readFileSync(mapFile(bot.dataDir), 'utf8')) as Record<string, HubIds>))
+      entry.map = new Map(Object.entries(readState(mapFile(bot.dataDir)) as Record<string, HubIds>))
     } catch {
       entry.map = new Map()
     }
@@ -77,7 +78,7 @@ export function rememberHubThread(bot: Pick<Bot, 'dataDir' | 'peerDataDirs'>, di
   if (discordThread === hub.thread) return
   const known = map.get(discordThread)?.thread === hub.thread
   map.set(discordThread, hub)
-  fs.promises.writeFile(mapFile(bot.dataDir), JSON.stringify(Object.fromEntries(map)), { mode: 0o600 }).catch((error: Error) => logger.warn('save hub-threads.json', error))
+  saveState(mapFile(bot.dataDir), Object.fromEntries(map))
   if (tell && !known) fanOutToPeers(bot, 'copy.pairs', { copies: [{ copy: discordThread, thread: hub.thread }] })
 }
 
@@ -159,8 +160,9 @@ export function copyAllowedForHub(bot: Pick<Bot, 'dataDir'>, ids: HubIds): boole
 // Discord side: new settings from the hub-side bot. More copy than before: sessions skipped so far may be adopted.
 export async function applyCopySettings(bot: Bot, settings: CopySettings): Promise<{ applied: true }> {
   const before = of(bot).settings
+  if (JSON.stringify(before) === JSON.stringify(settings)) return { applied: true }
+  saveState(settingsFile(bot.dataDir), settings)
   of(bot).settings = settings
-  await fs.promises.writeFile(settingsFile(bot.dataDir), `${JSON.stringify(settings)}\n`, { mode: 0o600 }).catch((error: Error) => logger.warn('save discord-copy.json', error))
   logger.log(`Discord copy: hub ${settings.hub ? 'on' : 'off'}, ${Object.values(settings.channels).filter((on) => !on).length} channel(s) or thread(s) off`)
   if (before && JSON.stringify(before) !== JSON.stringify(settings)) bot.eventLoop.reconsiderIgnored?.()
   if (!settings.hub || Object.values(settings.channels).includes(false)) void learnHubThreads(bot)
@@ -168,13 +170,17 @@ export async function applyCopySettings(bot: Bot, settings: CopySettings): Promi
 }
 
 // Discord threads made for hub threads before hub-threads.json existed: their hub ids are in the session marker.
+const checked = new WeakMap<Bot,Map<string,string>>()
 async function learnHubThreads(bot: Bot): Promise<void> {
+  const bindings = checked.get(bot) ?? new Map<string,string>()
+  checked.set(bot, bindings)
   const map = hubMap(bot)
   const { roots } = bot.store.getState()
   for (const [thread, sessionId] of Object.entries(roots)) {
-    if (map.has(thread)) continue
+    if (map.has(thread) || bindings.get(thread) === sessionId) continue
     const info = await oc(bot, 'session.get', (client) => client.session.get({ sessionID: sessionId }))
     if (info instanceof Error) continue
+    bindings.set(thread, sessionId)
     const marker = readMarker(info.metadata)
     const peerThread = marker?.fields['threadId']
     const peerChannel = marker?.fields['channelId']

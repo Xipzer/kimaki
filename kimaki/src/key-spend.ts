@@ -11,6 +11,7 @@
 // kept anywhere), so the first month is a partial one.
 
 import fs from 'node:fs'
+import { readState, saveState } from './fork-state.ts'
 import path from 'node:path'
 import { createClient } from '@libsql/client'
 
@@ -28,7 +29,7 @@ export function createKeySpend({ dataDir, dbFile }: { dataDir: string; dbFile: s
   const load = (): Saved => {
     if (saved) return saved
     try {
-      const value = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<Saved>
+      const value = readState(file) as Partial<Saved>
       saved = { cursor: typeof value.cursor === 'number' ? value.cursor : 0, days: value.days && typeof value.days === 'object' ? value.days : {} }
     } catch {
       saved = { cursor: 0, days: {} }
@@ -37,9 +38,7 @@ export function createKeySpend({ dataDir, dbFile }: { dataDir: string; dbFile: s
   }
   const keep = () => {
     try {
-      const temp = `${file}.${process.pid}.tmp`
-      fs.writeFileSync(temp, JSON.stringify(saved), { mode: 0o600 })
-      fs.renameSync(temp, file)
+      saveState(file, saved)
     } catch (error) {
       logger.warn('could not keep the key spend', error)
     }

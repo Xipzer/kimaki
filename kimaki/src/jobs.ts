@@ -11,7 +11,7 @@
 //
 // Cards survive a restart (<dataDir>/jobs.json): the same message goes on being edited.
 
-import fs from 'node:fs'
+import { readState, saveState } from './fork-state.ts'
 import path from 'node:path'
 import { MessageFlags } from 'discord.js'
 
@@ -116,7 +116,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
   function save() {
     if (!bot) return
     const kept = [...cards.values()].map((card) => card.job).filter((job) => job.endedAt === null || now() - job.endedAt < KEEP_ENDED_MS)
-    fs.promises.writeFile(file(), `${JSON.stringify(kept)}\n`, { mode: 0o600 }).catch((error: Error) => logger.warn('save jobs.json', error))
+    saveState(file(), kept)
   }
 
   async function write(card: Card): Promise<void> {
@@ -206,7 +206,7 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
     start(b: Bot): () => void {
       bot = b
       try {
-        for (const job of JSON.parse(fs.readFileSync(file(), 'utf8')) as Job[]) {
+        for (const job of readState(file()) as Job[]) {
           const card: Card = { job, lastEditAt: 0, editTimer: null, staleTimer: null, writing: Promise.resolve(), shown: null }
           cards.set(key(job.sessionId, job.id), card)
           arm(card)

@@ -13,6 +13,7 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { readState, saveState } from './fork-state.ts'
 import path from 'node:path'
 
 import { oc, type Bot } from './bot.ts'
@@ -210,7 +211,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
   const limitedFile = path.join(bot.dataDir, 'account-limits.json')
   const readLimited = (): LastLimited => {
     try {
-      const value: unknown = JSON.parse(fs.readFileSync(limitedFile, 'utf8'))
+      const value: unknown = readState(limitedFile)
       return isRecord(value) ? (value as LastLimited) : {}
     } catch {
       return {}
@@ -288,7 +289,7 @@ export function startAccountUsage(bot: Bot, { tickMs = TICK_MS, askEveryMs = ASK
     }
     // An account that was removed is forgotten.
     const kept = Object.fromEntries(Object.entries(limited).filter(([id]) => rows.some((row) => row.id === id)))
-    if (JSON.stringify(kept) !== JSON.stringify(readLimited())) fs.writeFileSync(limitedFile, JSON.stringify(kept), { mode: 0o600 })
+    if (JSON.stringify(kept) !== JSON.stringify(readLimited())) saveState(limitedFile, kept)
     limited = kept
     return rows
   }

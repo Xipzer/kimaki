@@ -5,7 +5,7 @@
 //   his action ──▶ mergeQueue (prompt.ts) ──▶ cancel each queued item ─▶ one queued prompt
 //   auto on    ──▶ store change with 2+ queued items, 0.5 s quiet ─▶ the same
 
-import fs from 'node:fs'
+import { readState, saveState } from './fork-state.ts'
 import path from 'node:path'
 
 import type { Bot } from './bot.ts'
@@ -23,7 +23,7 @@ export function createQueueMerge({ quietMs = QUIET_MS }: { quietMs?: number } = 
   const autoThreads = (bot: Pick<Bot, 'dataDir'>): Set<string> => {
     if (auto) return auto
     try {
-      const saved: unknown = JSON.parse(fs.readFileSync(file(bot), 'utf8'))
+      const saved: unknown = readState(file(bot))
       const threads = saved && typeof saved === 'object' ? (saved as { auto?: unknown }).auto : null
       auto = new Set(Array.isArray(threads) ? threads.filter((id): id is string => typeof id === 'string' && /^\d{1,20}$/.test(id)) : [])
     } catch {
@@ -47,13 +47,12 @@ export function createQueueMerge({ quietMs = QUIET_MS }: { quietMs?: number } = 
   return {
     isAuto: (bot: Pick<Bot, 'dataDir'>, threadId: string) => autoThreads(bot).has(threadId),
     setAuto(bot: Pick<Bot, 'dataDir'>, threadId: string, on: boolean) {
-      const threads = autoThreads(bot)
+      const threads = new Set(autoThreads(bot))
       if (on === threads.has(threadId)) return
       if (on) threads.add(threadId)
       else threads.delete(threadId)
-      const temp = `${file(bot)}.${process.pid}.tmp`
-      fs.writeFileSync(temp, JSON.stringify({ auto: [...threads] }), { mode: 0o600 })
-      fs.renameSync(temp, file(bot))
+      saveState(file(bot), {auto:[...threads]})
+      auto = threads
       logger.log(`auto merge of queued messages ${on ? 'on' : 'off'} in thread ${threadId}`)
       onChange(threadId)
     },
