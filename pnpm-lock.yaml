@@ -472,9 +472,15 @@ importers:
       string-dedent:
         specifier: ^3.0.2
         version: 3.0.2
+      undici:
+        specifier: 6.24.1
+        version: 6.24.1
       werift:
         specifier: ^0.25.0
         version: 0.25.0(supports-color@10.2.2)
+      ws:
+        specifier: ^8.18.0
+        version: 8.21.3
       zod:
         specifier: ^4.4.3
         version: 4.6.5
@@ -512,9 +518,6 @@ importers:
       vitest:
         specifier: ^3.2.4
         version: 3.2.6(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@10.2.2)(tsx@4.22.4)(yaml@2.9.1)
-      ws:
-        specifier: ^8.18.0
-        version: 8.21.3
 
   kimaki-demo: {}
 
