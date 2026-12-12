@@ -8,7 +8,7 @@ always load the `changesets` skill before fixing bugs or adding features. User-f
 
 never use `spawnSync` or `execSync`. use async `execFile` (`promisify(execFile)`) or `spawn` from `node:child_process`, with a timeout.
 
-after changes to message handling, queueing or the reducer run the full test suite inside `kimaki`: `pnpm run test --run -u`, then inspect snapshot updates in git diff. for one file, use `pnpm run test --run src/example.test.ts`. always include `run` after `pnpm`; `pnpm test --run` makes pnpm consume the flag, and `pnpm run test -- --run` passes a literal `--` that can make vitest ignore the filter.
+after changes to message handling, queueing or the reducer run the full test suite inside `kimaki`: `pnpm run test --run`. a snapshot that fails is a finding: read the difference first. only when the new output is what you intended, run that file again with `-u` and inspect the snapshot change in git diff. never put `-u` in the command that verifies a change: it rewrites a broken snapshot and reports success. for one file, use `pnpm run test --run src/example.test.ts`. always include `run` after `pnpm`; `pnpm test --run` makes pnpm consume the flag, and `pnpm run test -- --run` passes a literal `--` that can make vitest ignore the filter.
 
 each kimaki e2e test file starts its own OpenCode server (~400 MB). `kimaki/vitest.config.ts` caps parallel files at a third of the CPUs; override with `KIMAKI_TEST_WORKERS`. other agents may run suites at the same time, so run single files while iterating and the full suite once at the end. timeouts in a full run on a loaded machine may be load-related: rerun the failing file alone before debugging.
 
