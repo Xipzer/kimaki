@@ -40,8 +40,22 @@ A single yes or no with no context: `kimaki buttons`.
 6. **Backlog or audit** findings, with numbers.
 7. **What happens next, by itself**: the `timeline`, a few times and events.
 
-Above the sections: 2 to 4 stat tiles (numbers the person cares about), then at most one or two
-callouts for what is NOT done or not verified. Never hide a failure below the fold.
+## What the first screen shows
+- Put the section that asks first in `sections`. The page keeps your order, and the first screen
+  is the heading, the callouts, then that section.
+- Put the easiest decision first. One question per item, two lines of explanation at most, two or
+  three choices. Pictures go under the choices.
+- Stats are optional: at most four, only numbers the person would act on. With something to
+  answer they are drawn under the section that asks.
+- A stat that is part of a whole ("600 of 1,954") says in `note` what the rest is, or is left
+  out. A figure is at most 40 characters; a label and a note at most 120 each.
+- A callout is one sentence with a title of a few words; one or two at most, for what is NOT done
+  or not verified. They stay above the first question, so every extra line pushes the decision
+  down. Never hide a failure below the fold.
+- Mark `submit_here` only when the answers bar should follow a section other than the first that
+  asks.
+- A Briefing with nothing to answer is a report: tiles first, no answers bar.
+- To give an already-published Briefing the new layout, publish it again.
 
 ## Each item
 - **Title**: numbered in Needs you ("1. Colour picker: OK to ship?"), a plain sentence elsewhere.

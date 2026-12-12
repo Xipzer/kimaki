@@ -7,7 +7,7 @@
 // this takes the same JSON and gives the same answers.
 //
 // This file is the one model for every side: the hub checks a Briefing with it, the app checks and
-// words a Send with it, the Workspace kit draws it in a page (web/workspace-kit/v2/briefing.js is
+// words a Send with it, the Workspace kit draws it in a page (web/workspace-kit/v3/briefing.js is
 // this file with its types taken out, by scripts/kit-briefing.mjs), and Kimaki copies it to word
 // the turn the agent gets and the Discord copy. Keep it free of imports and of TypeScript that does
 // more than describe types, so the kit's copy is this file minus its types.
@@ -391,8 +391,8 @@ export function briefingPage(b: Briefing, title: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
-<link rel="stylesheet" href="/kit/v2/kit.css">
-<script type="module" src="/kit/v2/kit.js"></script>
+<link rel="stylesheet" href="/kit/v3/kit.css">
+<script type="module" src="/kit/v3/kit.js"></script>
 </head>
 <body class="vk">
 <main class="vk-page vk-stack">
