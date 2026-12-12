@@ -1,0 +1,90 @@
+// Fork (mirror.ts, agent-ui.ts): `kimaki buttons` in a session both chats serve (Discord and hub bots on one
+// machine) is one choice. A click on either copy sends it once and closes both copies with the clicked line;
+// a click on the other copy, still on screen, sends nothing.
+import fs from 'node:fs'
+import { ComponentType, type APIMessage } from 'discord.js'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+
+import { runLockRoute } from './lock-routes.ts'
+import type { BotHandle } from './main.ts'
+import { send } from './prompt.ts'
+import { TEST_USER_ID, seedProjectChannel, startOpencodeTestServer, startTestBot, startTwin, tempDataDir, textParts, waitFor, waitForFooter, warmUp, type OpencodeTestServer, type TestTwin } from './test/harness.ts'
+
+const dataDiscord = tempDataDir()
+const dataHub = tempDataDir()
+let server: OpencodeTestServer
+let twin: TestTwin
+let discord: BotHandle
+let hub: BotHandle
+
+beforeAll(async () => {
+  ;[server, twin] = await Promise.all([startOpencodeTestServer({ matchers: [
+    { id: 'ready', priority: 100, when: { latestUserTextIncludes: 'ready-marker' }, then: { parts: textParts('Ready.') } },
+    { id: 'click', priority: 200, when: { latestUserTextIncludes: 'User clicked:' }, then: { parts: textParts('Choice noted.') } },
+  ] }), startTwin()])
+  await seedProjectChannel({ dataDir: dataDiscord, channelId: twin.channelId, guildId: twin.discord.guildId, directory: server.projectDirectory })
+  await seedProjectChannel({ dataDir: dataHub, channelId: twin.quietChannelId, guildId: twin.discord.guildId, directory: server.projectDirectory })
+  await warmUp({ server })
+  ;[discord, hub] = await Promise.all([
+    startTestBot({ dataDir: dataDiscord, twin, server, mirror: { home: 'Discord', peerDataDirs: [dataHub] } }),
+    startTestBot({ dataDir: dataHub, twin, server, mirror: { home: 'Vocorum', peerDataDirs: [dataDiscord] } }),
+  ])
+}, 60_000)
+
+afterAll(async () => {
+  await Promise.all([discord?.stop(), hub?.stop()])
+  await Promise.all([server?.stop(), twin?.stop()])
+  fs.rmSync(dataDiscord, { recursive: true, force: true })
+  fs.rmSync(dataHub, { recursive: true, force: true })
+})
+
+async function start(prompt: string) {
+  const result = await send(discord, { channelId: twin.channelId, prompt })
+  if (result instanceof Error) throw result
+  await waitForFooter({ discord: twin.discord, threadId: result.threadId })
+  const sessionId = result.sessionId!
+  const hubThread = await waitFor({ label: 'hub thread', timeout: 10_000, check: async () => hub.store.getState().sessionThreads[sessionId] ?? null })
+  await waitForFooter({ discord: twin.discord, threadId: hubThread })
+  return { sessionId, discordThread: result.threadId, hubThread }
+}
+
+const buttons = (message: APIMessage) => (message.components ?? []).flatMap((row) => row.type === ComponentType.ActionRow ? row.components : [])
+  .flatMap((item) => item.type === ComponentType.Button && 'custom_id' in item ? [item.custom_id] : [])
+
+async function shown(threadId: string) {
+  return waitFor({ label: `buttons in ${threadId}`, timeout: 10_000, check: async () => (await twin.discord.thread(threadId).getMessages()).find((m) => buttons(m).some((id) => id.startsWith('action_button:'))) ?? null })
+}
+
+async function closed(threadId: string, messageId: string, label: string) {
+  return waitFor({ label: `closed in ${threadId}`, timeout: 10_000, check: async () => {
+    const message = (await twin.discord.thread(threadId).getMessages()).find((m) => m.id === messageId)
+    return message && buttons(message).length === 0 && message.content.includes(`clicked "${label}"`) ? true : null
+  } })
+}
+
+const choices = (sessionId: string, bot: BotHandle) => runLockRoute(bot, { route: 'buttons', input: { sessionId, buttons: ['Alpha:blue', 'Beta'] }, signal: AbortSignal.timeout(10_000) })
+
+for (const first of ['discord', 'hub'] as const) {
+  test(`a click on the ${first} copy runs once and closes both; the other copy's click sends nothing`, async () => {
+    const session = await start(`ready-marker ${first}`)
+    const shownAt = await choices(session.sessionId, first === 'discord' ? hub : discord)
+    if (shownAt instanceof Error) throw shownAt
+    const discordCopy = await shown(session.discordThread)
+    const hubCopy = await shown(session.hubThread)
+    const [clicked, stale] = first === 'discord'
+      ? [{ thread: session.discordThread, message: discordCopy }, { thread: session.hubThread, message: hubCopy }]
+      : [{ thread: session.hubThread, message: hubCopy }, { thread: session.discordThread, message: discordCopy }]
+
+    await twin.discord.thread(clicked.thread).user(TEST_USER_ID).clickButton({ messageId: clicked.message.id, customId: buttons(clicked.message)[0]! })
+    await waitForFooter({ discord: twin.discord, threadId: session.discordThread, count: 2 })
+    await closed(clicked.thread, clicked.message.id, 'Alpha')
+    await closed(stale.thread, stale.message.id, 'Alpha')
+
+    // The other copy's buttons were still on screen: its click is refused and nothing reaches the session.
+    await twin.discord.thread(stale.thread).user(TEST_USER_ID).clickButton({ messageId: stale.message.id, customId: buttons(stale.message)[1]! }).catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    const text = await twin.discord.thread(session.discordThread).text()
+    expect(text.match(/Choice noted\./g)?.length).toBe(1)
+    expect(text).not.toContain('User clicked: Beta')
+  }, 60_000)
+}

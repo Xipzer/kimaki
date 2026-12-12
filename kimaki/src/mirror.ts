@@ -355,7 +355,7 @@ export function watchPeerRoutines(bot: Bot): () => void {
 
 // `kimaki buttons` and `upload-to-discord` run on the Kimaki that owns the session; the peer
 // shows the same on its chat. Fire and forget: the other chat must never slow or fail the call.
-export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'post.claim' | 'copy.settings' | 'copy.pairs' | 'job.set' | 'job.done' | 'job.remove', input: Record<string, unknown>): void {
+export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'post.claim' | 'buttons.claim' | 'copy.settings' | 'copy.pairs' | 'job.set' | 'job.done' | 'job.remove', input: Record<string, unknown>): void {
   for (const dir of bot.peerDataDirs) {
     void (async () => {
       const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
@@ -369,6 +369,27 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
       if (response instanceof Error || !response.ok) logger.warn(`${route} on the other chat failed: ${response instanceof Error ? response.message : response.status}`)
     })()
   }
+}
+
+// Asks the other chat's bot and returns its answer (the lock route's data), or null when none answered.
+export async function askPeers<T>(bot: Pick<Bot, 'peerDataDirs'>, route: 'post.claim' | 'buttons.claim', input: Record<string, unknown>, timeoutMs = 15_000): Promise<T | null> {
+  for (const dir of bot.peerDataDirs) {
+    const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
+    if (!token || !port) continue
+    const response = await fetch(`http://127.0.0.1:${port.trim()}/kimaki/${route}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(timeoutMs),
+    }).catch((error: Error) => error)
+    if (response instanceof Error || !response.ok) {
+      logger.warn(`${route} on the other chat failed: ${response instanceof Error ? response.message : response.status}`)
+      continue
+    }
+    const body = await response.json().catch(() => null) as { data?: T } | null
+    if (body?.data !== undefined) return body.data
+  }
+  return null
 }
 
 // Fork: a rename on Discord reaches the hub. The hub has no connection to Discord: it learns a

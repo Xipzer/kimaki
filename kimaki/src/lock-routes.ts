@@ -3,6 +3,7 @@
 //   ─▶ zod input schema ─▶ run(bot, input, signal) ─▶ JSON { data } or { error }
 // The CLI imports only types from here, so it never loads bot code for the table.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import inspector from 'node:inspector/promises'
 import path from 'node:path'
@@ -13,7 +14,7 @@ import * as orm from 'drizzle-orm'
 import { Duration, Option, Schema } from 'effect'
 import { z } from 'zod'
 
-import { parseButton } from './agent-ui.ts'
+import { claimButtons, parseButton } from './agent-ui.ts'
 import { fetchConversation, isCoordinatorChannel, modelFlags, oc, projectOf, type Bot, type ModelChoice } from './bot.ts'
 import { credential, loginCli } from './commands/login-commands.ts'
 import { threadReaders } from './coordinator.ts'
@@ -507,15 +508,18 @@ export const lockRoutes = {
         .min(1, { error: 'Use 1 to 3 --button flags' })
         .max(3, { error: 'Use 1 to 3 --button flags' }),
       mirrored: z.boolean().optional(),
+      id: z.string().regex(/^[0-9a-f]{16}$/, { error: 'id must be a prompt id' }).optional(),
     }, { error: 'Expected agent UI input' }),
-    run: async (bot, { buttons, threadId, mirrored, ...input }, signal) => {
+    run: async (bot, { buttons, threadId, mirrored, id: given, ...input }, signal) => {
       const sessionId = sessionOf(bot, { ...input, threadId })
       if (sessionId instanceof Error) return sessionId
-      // Fork (mirror.ts): the other chat shows the same buttons; a click on either side is the same prompt.
+      // Fork (mirror.ts): the other chat shows the same buttons under the same id, so a click on either side is
+      // one choice (agent-ui.ts claimButtons).
+      const id = given ?? crypto.randomBytes(8).toString('hex')
       if (!mirrored) {
-        fanOutToPeers(bot, 'buttons', { sessionId, buttons: buttons.map((b) => `${b.label}:${b.color}`), fromShell: input.fromShell, toolCall: input.toolCall, mirrored: true })
+        fanOutToPeers(bot, 'buttons', { sessionId, id, buttons: buttons.map((b) => `${b.label}:${b.color}`), fromShell: input.fromShell, toolCall: input.toolCall, mirrored: true })
       }
-      const shown = await bot.features.agentUi.request({ ...input, sessionId, content: { buttons }, signal })
+      const shown = await bot.features.agentUi.request({ ...input, sessionId, id, content: { buttons }, signal })
       if (shown instanceof Error) return shown
       const state = bot.store.getState()
       const thread = state.sessionThreads[sessionId]
@@ -638,6 +642,11 @@ export const lockRoutes = {
       if (sessionId instanceof Error) return sessionId
       return { jobs: bot.features.jobs.list(sessionId).map(({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread }) => ({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread })) }
     },
+  }),
+  // Both copies of a `kimaki buttons` prompt take one choice (agent-ui.ts claimButtons).
+  'buttons.claim': route({
+    input: z.object({ sessionId: text('sessionId'), id: text('id'), label: text('label') }),
+    run: async (bot, input) => claimButtons(bot, input),
   }),
   // Both copies of a post take one choice (post-relay.ts claim).
   'post.claim': route({

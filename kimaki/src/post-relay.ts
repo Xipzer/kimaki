@@ -20,7 +20,7 @@ import { fetchConversation, oc, threadOfSession, type Bot } from './bot.ts'
 import { ConfigError, DiscordError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
-import { fanOutToPeers } from './mirror.ts'
+import { askPeers, fanOutToPeers } from './mirror.ts'
 import { send } from './prompt.ts'
 import type { AgentButton } from './thread-reducer.ts'
 
@@ -135,20 +135,8 @@ export async function claimPost(bot: Bot, { postId, label, user }: { postId: str
 }
 
 async function claimAtPeer(bot: Bot, input: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string } | null> {
-  for (const dir of bot.peerDataDirs) {
-    const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
-    if (!token || !port) continue
-    const response = await fetch(`http://127.0.0.1:${port.trim()}/kimaki/post.claim`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token.trim()}`, 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-      signal: AbortSignal.timeout(15_000),
-    }).catch((error: Error) => error)
-    if (response instanceof Error || !response.ok) continue
-    const body = await response.json().catch(() => null) as { data?: { chosen?: unknown; label?: unknown } } | null
-    if (typeof body?.data?.chosen === 'boolean' && typeof body.data.label === 'string') return { chosen: body.data.chosen, label: body.data.label }
-  }
-  return null
+  const answer = await askPeers<{ chosen?: unknown; label?: unknown }>(bot, 'post.claim', input)
+  return typeof answer?.chosen === 'boolean' && typeof answer.label === 'string' ? { chosen: answer.chosen, label: answer.label } : null
 }
 
 // One winner per post across both copies: the Discord-side bot decides, the hub side asks it (or decides alone
