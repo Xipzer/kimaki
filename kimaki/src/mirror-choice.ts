@@ -2,15 +2,16 @@
 // machine serve a session, each shows its own copy of a prompt (agent buttons, posts, ...) under one shared id.
 // A click on either copy is one choice:
 //
-//   click ─▶ takeChoice ─┬─ Discord side: claim here, then tell the other chat (choice.claim) ─▶ its copy closes
-//                         └─ hub side: ask the Discord side first (it decides), then claim here
+//   click -> unique shared receipt -> claim here -> notify the other copy to close
 //
 // Each kind registers how a copy is claimed here (choiceKind): synchronously check and set its own record, so
 // two clicks in one process cannot both win, and close its copy with the chosen line. A click on a copy already
 // taken sends nothing.
 
 import type { Bot } from './bot.ts'
-import { askPeers, fanOutToPeers } from './mirror.ts'
+import path from 'node:path'
+import { fanOutToPeers } from './mirror.ts'
+import { action, journal, closeJournal } from './delivery-store.ts'
 
 export type ChoiceInput = { kind: string; id: string; label: string; sessionId?: string; user?: string }
 export type Claim = { chosen: boolean; label: string }
@@ -31,16 +32,17 @@ export async function claimHere(bot: Bot, input: ChoiceInput): Promise<Claim> {
 
 export async function takeChoice(bot: Bot, input: ChoiceInput): Promise<Claim> {
   if (bot.peerDataDirs.length === 0) return claimHere(bot, input)
-  if (!bot.hubUrl) {
-    const local = await claimHere(bot, input)
-    if (local.chosen) fanOutToPeers(bot, 'choice.claim', input)
-    return local
-  }
-  const answer = await askPeers<{ chosen?: unknown; label?: unknown }>(bot, 'choice.claim', input)
-  const decided = typeof answer?.chosen === 'boolean' && typeof answer.label === 'string' ? { chosen: answer.chosen, label: answer.label } : null
-  if (decided && !decided.chosen) {
-    await claimHere(bot, { ...input, label: decided.label })
-    return decided
-  }
-  return claimHere(bot, input)
+  // Both bots on this machine have the same pair of directories. The lock
+  // endpoint can be offline or lose its answer; use it only to close the UI.
+  const owner = { dataDir: [bot.dataDir,...bot.peerDataDirs].map(dir=>path.resolve(dir)).sort()[0]! }
+  const key = JSON.stringify(['choice',input.kind,input.id])
+  let chosen: boolean
+  let label: string
+  try {
+    chosen = journal(owner).prepare('INSERT OR IGNORE INTO actions VALUES(?,?)').run(key,JSON.stringify(input.label)).changes === 1
+    label = chosen ? input.label : action<string>(owner,key)!
+  } finally { closeJournal(owner) }
+  const local = await claimHere(bot,{...input,label})
+  if (chosen && local.chosen) fanOutToPeers(bot,'choice.claim',input)
+  return { chosen:chosen && local.chosen,label:local.label }
 }
