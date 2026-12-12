@@ -260,7 +260,11 @@ async function putInstructions(
   if (put instanceof Error) return put
 }
 
-export type PluginWait = (directory: string) => Promise<ConfigError | OpenCodeUnavailableError | OpenCodeError | void>
+export type PluginWait = (directory: string, waiting?: () => void) => Promise<ConfigError | OpenCodeUnavailableError | OpenCodeError | void>
+
+function waitingForPlugin(conversation: Conversation) {
+  void conversation.send({ content: '-# OpenCode is starting. Your message is queued and will run automatically.', allowedMentions: { parse: [] } }).catch((error:Error)=>logger.warn('plugin wait notice',error))
+}
 
 // The bot writes plugins/kimaki/ on start (opencode-server.ts), but
 // OpenCode's watcher picks it up a moment later: wait for it, bounded.
@@ -269,11 +273,15 @@ export type PluginWait = (directory: string) => Promise<ConfigError | OpenCodeUn
 // would silently run without it (no KIMAKI_TOOL_CALL, no turn context).
 // One per bot (bot.features.waitForPlugin).
 export function createPluginWait(bot: Pick<Bot, 'opencode'>): PluginWait {
-  return async (directory) => {
+  return async (directory, waiting) => {
     const location = { directory }
-    const deadline = Date.now() + 10_000
-    let loadError: string | undefined
-    while (Date.now() < deadline) {
+    const deadline = Date.now() + 180_000
+    // Keep the original ingress task in its FIFO while the directory loads.
+    // A slow integration.list must not delay the notice either.
+    const timer = waiting ? setTimeout(waiting,10_000) : undefined
+    using notice = { [Symbol.dispose]() { clearTimeout(timer) } }
+    let delay = 200
+    while (waiting || Date.now() < deadline) {
       const endpoint = bot.opencode.endpoint
       if (!endpoint) return new OpenCodeUnavailableError({ reason: 'not connected' })
       // The integration catalog waits for activations OpenCode already started; plugin.list does not.
@@ -287,16 +295,11 @@ export function createPluginWait(bot: Pick<Bot, 'opencode'>): PluginWait {
       if (plugins.data.some((plugin) => plugin.id === 'kimaki' && plugin.state.status === 'active')) return
       // A plugin that fails to load has no ID: find the shim directory by its path.
       const failed = plugins.data.find((plugin) => plugin.source.type === 'local' && path.basename(plugin.source.path) === 'kimaki')
-      loadError = failed?.state.status === 'failed' ? (failed.state.ref ?? failed.state.error) : undefined
-      await sleep(200)
-    }
-    if (loadError) {
-      // TODO: remove the restart hint once OpenCode's Bun evicts failed ESM loads. Bun 1.4.4 (OpenCode
-      // 2.2.5) keeps a link error of any non-entry module forever, `delete require.cache` included
-      // (1.4.1 recovers), so a reload in the middle of `pnpm build` stays broken after the build ends.
-      return new ConfigError({
-        reason: `Kimaki plugin failed to load in OpenCode (${loadError}); the OpenCode log has the cause. If it names code that no longer exists, OpenCode kept a stale failed load: run \`opencode service restart\``,
-      })
+      if (failed?.state.status === 'failed') {
+        return new ConfigError({reason:'The Kimaki plugin failed to load. Your message did not run. Check the OpenCode log before retrying.'})
+      }
+      await sleep(delay)
+      delay = Math.min(2_000,delay * 2)
     }
     return new ConfigError({
       reason: `Kimaki plugin is not active in OpenCode for ${directory}. Kimaki writes it to <OpenCode config dir>/plugins/kimaki/ on start; check \`opencode plugin list\` and the OpenCode logs`,
@@ -325,7 +328,7 @@ export async function ensureSessionMarker(
     userId: string
   },
 ): Promise<ConfigError | OpenCodeUnavailableError | OpenCodeError | DiscordError | void> {
-  const plugin = await bot.features.waitForPlugin(directory)
+  const plugin = await bot.features.waitForPlugin(directory,()=>waitingForPlugin(conversation))
   if (plugin instanceof Error) return plugin
   const info = await oc(bot, `get session ${sessionId}`, (client) => client.session.get({ sessionID: sessionId }))
   if (info instanceof Error) return info
@@ -501,7 +504,9 @@ export async function startSession(
       : null
     if (checkout instanceof Error) return checkout
     const directory = checkout?.directory ?? input.directory
-    const plugin = await bot.features.waitForPlugin(directory)
+    const plugin = await bot.features.waitForPlugin(directory,()=>{
+      void creating.then(created=>{ if (!(created instanceof Error)) waitingForPlugin(created.thread) })
+    })
     if (plugin instanceof Error) return plugin
     const chosen = await agentAndModel(bot, { defaults, route, directory, explicitModel })
     if (chosen instanceof Error) return chosen
@@ -614,7 +619,7 @@ export async function startCoordinator(
   if (defaults instanceof Error) return defaults
   if (!defaults) return new ConfigError({ reason: 'This channel is not configured with a project directory' })
   const directory = defaults.directory
-  const plugin = await bot.features.waitForPlugin(directory)
+  const plugin = await bot.features.waitForPlugin(directory,()=>waitingForPlugin(channel))
   if (plugin instanceof Error) return plugin
   const chosen = await agentAndModel(bot, { defaults, route, directory })
   if (chosen instanceof Error) return chosen
