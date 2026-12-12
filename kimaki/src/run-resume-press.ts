@@ -7,6 +7,7 @@ import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { interrupt } from './prompt.ts'
 import { RUN_RESUME_PREFIX, resumeNote, type ResumeMark } from './run-resume.ts'
+import { takeChoice } from './mirror-choice.ts'
 
 const logger = createLogger('RESUME')
 
@@ -30,6 +31,10 @@ async function press(bot: Bot, interaction: ButtonInteraction | StringSelectMenu
     return interaction.update({ content: `${interaction.message.content}\n${asSubtext(line)}`, components: [] }).catch(() => undefined)
   }
   await interaction.deferUpdate().catch(() => undefined)
+  // Both views close from the same OpenCode synthetic event. Claim before
+  // interrupting or switching models: either can otherwise happen twice.
+  const taken = await takeChoice(bot,{kind:'resume',id:`${sessionId}:${attempt}`,sessionId,label:'Resume'})
+  if (!taken.chosen) return
   if (waiting && view?.turn) {
     const stopped = await interrupt(bot, sessionId)
     if (stopped instanceof Error) {

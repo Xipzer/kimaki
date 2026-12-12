@@ -20,7 +20,9 @@ let discord: BotHandle
 let hub: BotHandle
 
 beforeAll(async () => {
-  ;[server, twin] = await Promise.all([startOpencodeTestServer({ permissions:[{action:'shell',resource:'echo guarded*',effect:'ask'}],matchers: [
+  ;[server, twin] = await Promise.all([startOpencodeTestServer({ models:{'deterministic-spare':{name:'Spare'}}, permissions:[{action:'shell',resource:'echo guarded*',effect:'ask'}],matchers: [
+    {id:'resumed',priority:300,when:{latestUserTextIncludes:'Continue the task from where it stopped'},then:{parts:textParts('Continued.')}},
+    {id:'blocked',priority:250,when:{latestUserTextIncludes:'blocked-marker'},then:{parts:[{type:'error',error:{message:'Request blocked by content filtering policy'}}]}},
     ...scriptedTurn({marker:'guarded-marker',steps:[{id:'call-guard',tool:'shell',input:{command:'echo guarded-check',description:'Guarded echo'}}],finalText:'Guard complete.'}),
     { id: 'ready', priority: 100, when: { latestUserTextIncludes: 'ready-marker' }, then: { parts: textParts('Ready.') } },
     { id: 'click', priority: 200, when: { latestUserTextIncludes: 'User clicked:' }, then: { parts: textParts('Choice noted.') } },
@@ -66,6 +68,19 @@ async function closed(threadId: string, messageId: string, label: string) {
 }
 
 const choices = (sessionId: string, bot: BotHandle) => runLockRoute(bot, { route: 'buttons', input: { sessionId, buttons: ['Alpha:blue', 'Beta'] }, signal: AbortSignal.timeout(10_000) })
+
+test('simultaneous Resume picks issue a single synthetic instruction',async()=>{
+  const s=await start('ready-marker resume')
+  const client=await server.client()
+  await client.session.prompt({sessionID:s.sessionId,text:'blocked-marker'})
+  const picks=await Promise.all([s.discordThread,s.hubThread].map(channelId=>waitFor({label:'resume control',check:async()=>{
+    for(const message of await twin.discord.thread(channelId).getMessages())for(const row of message.components??[])if(row.type===ComponentType.ActionRow)for(const item of row.components)if(item.type===ComponentType.StringSelect && item.custom_id.startsWith('run-resume:'))return {channelId,messageId:message.id,customId:item.custom_id}
+  }})))
+  await Promise.all(picks.map(pick=>twin.discord.simulateSelectMenu({...pick,userId:TEST_USER_ID,guildId:twin.discord.guildId,values:['deterministic-provider/deterministic-spare']})))
+  await waitForFooter({discord:twin.discord,threadId:s.discordThread,count:2})
+  const messages=await client.message.list({sessionID:s.sessionId})
+  expect(messages.data.filter(m=>m.type==='synthetic' && m.text.includes('Continue the task from where it stopped'))).toHaveLength(1)
+},40000)
 
 test('one native question answered on the hub closes both selects and rejects a second reply',async()=>{
   const s=await start('ready-marker question')
