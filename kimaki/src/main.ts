@@ -30,6 +30,7 @@ import { installPluginShim, watchOpencode, type OpencodeEndpoint } from './openc
 import { countUserProjects, defaultMachineName } from './project.ts'
 import { retryRefused } from './refused-retry.ts'
 import { recoverQueue } from './queue-plan.ts'
+import { loadPeerBindings } from './peer-bindings.ts'
 import { closeJournal } from './delivery-store.ts'
 import { hubSender } from './hub-sender.ts'
 import { createOutbox } from './hub-outbox.ts'
@@ -320,6 +321,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     bot,
     intervalMs: options.schedulerIntervalMs === undefined ? 5_000 : options.schedulerIntervalMs,
   })
+  loadPeerBindings(bot)
   cleanup.defer(() => scheduler.stop())
   // The lock server only passes /kimaki/* paths.
   lock.handle((route, input, signal) => runLockRoute(bot, { route: route.slice('/kimaki/'.length), input, signal }))

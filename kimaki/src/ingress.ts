@@ -46,6 +46,7 @@ import { createLogger } from './logger.ts'
 import { parseInput, sendInput } from './lock-routes.ts'
 import { cancelQueuedPrompt, dispatch, requeueEdited, send } from './prompt.ts'
 import { cacheVoiceSource, fanOutToPeers } from './mirror.ts'
+import { loadPeerBindings, missingSession } from './peer-bindings.ts'
 import { REMOTE_PROMPT_FILE, REMOTE_RESULT_PREFIX, REMOTE_SEND_PREFIX } from './remote-send.ts'
 import { echoPayloads, formatEcho, queuedItemFor } from './queue.ts'
 import { parseTextMessage, type Route } from './routes.ts'
@@ -373,11 +374,13 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   if (replied) return handleMessage(bot, { message: replied })
   // A coordinator channel has its root session under the channel ID.
   const coordinator = !thread && isCoordinatorChannel(bot, channelId)
+  if (thread) loadPeerBindings(bot,thread.id)
   const sessionId = bot.store.getState().roots[thread?.id ?? (coordinator ? channelId : '')]
   if (thread && !sessionId) {
     // A thread this bot opened has lost its session: say so instead of dropping the message.
-    if (thread.ownerId === bot.discord.user?.id && !message.author.bot) {
-      await message.reply({ content: formatError('This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+    if ((bot.hubGateway || thread.ownerId === bot.discord.user?.id) && !message.author.bot) {
+      if (bot.hubGateway) bot.features.queues.undelivered(thread.id, message.id, 'No agent is connected to this thread.')
+      await message.reply({ content: formatError(bot.hubGateway ? missingSession : 'This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
     }
     return
   }
