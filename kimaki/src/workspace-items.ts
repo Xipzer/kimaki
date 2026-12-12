@@ -29,7 +29,7 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
-import { briefingFiles, briefingMessage, briefingTurn, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
+import { briefingFiles, briefingMessage, briefingTurn, claimBriefing, forgetBriefing, postedBriefing, readBriefing } from './workspace-briefing.ts'
 
 const logger = createLogger('WORKSPACE')
 
@@ -267,6 +267,12 @@ async function press(bot: Bot, interaction: ButtonInteraction) {
   const data = fields['data'] === null || fields['data'] === undefined ? '' : ` ${JSON.stringify(fields['data'])}`
   // A Briefing's Send (workspace-briefing.ts): the person's lines, then the answers as the skill's pages give them.
   const answers = name === 'briefing' ? briefingTurn(item, fields['data']) : null
+  if (answers) {
+    const briefing=(fields['data'] as {briefing?:unknown}).briefing
+    if(typeof briefing!=='string') return
+    const claimed=await claimBriefing(bot,bot.store.getState().roots[interaction.channelId]!,item,Number(version),briefing)
+    if(!claimed.chosen) return
+  }
   const result = await send(
     bot,
     { threadId: interaction.channelId, prompt: answers ?? `Workspace ${item}: ${name}${data}`, ...(typeof user['id'] === 'string' && { user: [user['id']] }) },

@@ -8,7 +8,7 @@
 //        and Send, or one "Answer here" button that steps through the asks in a message only the person sees
 //   Send (page action "briefing" on the hub, or Send on Discord) ─▶ answersPrompt as the person's turn
 //
-// Answers given on Discord reach the agent but are not kept by the hub, so the page does not show them as sent.
+// The hub arbitrates page and Discord submissions for the same item version.
 
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
@@ -29,6 +29,8 @@ import { ConfigError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { send } from './prompt.ts'
+import { askPeers } from './mirror.ts'
+import { choiceKind, takeChoice } from './mirror-choice.ts'
 
 const logger = createLogger('BRIEFING')
 const refuse = (reason: string) => new ConfigError({ reason })
@@ -217,7 +219,26 @@ function draftOf(key: string, user: string, v: number) {
   return draft
 }
 
-const NOTE = '-# Answers sent here reach the agent; the Vocorum page does not show them as sent.'
+const NOTE = '-# Send once from either chat.'
+
+export function claimBriefing(bot:Bot,sessionId:string,item:string,v:number,briefing:string) {
+  return takeChoice(bot,{kind:'briefing',sessionId,id:JSON.stringify([sessionId,item,v,briefing]),label:'Sent'})
+}
+
+choiceKind('briefing',async(bot,{sessionId,id,label})=>{
+  const [session,item,v,briefing]=JSON.parse(id)
+  const thread=sessionId && bot.store.getState().sessionThreads[sessionId]
+  if(thread && session===sessionId){
+    const key=`${thread}/${item}`
+    const entry=forms(bot.dataDir).get(key)
+    if(entry && entry.v===v && entry.form.id===briefing){
+      forgetBriefing(bot.dataDir,key)
+      const channel=await bot.discord.channels.fetch(thread).catch(()=>null)
+      if(channel?.isTextBased()) await channel.messages.edit(entry.message,{components:[]}).catch(error=>logger.warn('could not close briefing',error))
+    }
+  }
+  return {chosen:true,label}
+})
 const SKIP = '__skip'
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 // Selects stand in for the page while there are few asks and each is one choice or a set of boxes.
@@ -351,9 +372,19 @@ async function sendAnswers(bot: Bot, interaction: ButtonInteraction, c: Context)
   const checked = checkPicks(form, c.draft.picks)
   if ('invalid' in checked) return interaction.reply({ content: /nothing is answered/.test(checked.invalid) ? 'Nothing is answered yet.' : checked.invalid, flags: MessageFlags.Ephemeral })
   const picks = checked.picks
-  const prompt = answersPrompt({ item: c.item, text: answersText(form, picks), answers: answersOf(form, picks) })
+  const body = {v:c.entry.v,briefing:form.id,picks,answers:answersOf(form,picks),text:answersText(form,picks),user_id:interaction.user.id}
+  const prompt = answersPrompt({ item: c.item, text: body.text, answers: body.answers })
   const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral)
   await (ephemeral ? interaction.update({ content: `Sending your answers…\n\n${NOTE}`, components: [] }) : interaction.deferReply({ flags: MessageFlags.Ephemeral }))
+  const sessionId=bot.store.getState().roots[interaction.channelId]
+  if(!sessionId) return interaction.editReply({content:'This session is no longer available.'})
+  if(bot.peerDataDirs.length){
+    const result=await askPeers<{status:number}>(bot,'briefing.answers',{sessionId,item:c.item,body})
+    if(result?.status===409) return interaction.editReply({content:'These answers are already being sent or the Briefing has changed.'})
+    if(result?.status!==200) return interaction.editReply({content:'Could not save your answers in Vocorum. Your selections are kept. Try again.'})
+  }
+  const claimed=await claimBriefing(bot,sessionId,c.item,c.entry.v,form.id)
+  if(!claimed.chosen) return interaction.editReply({content:'Already sent.'})
   const result = await send(bot, { threadId: interaction.channelId, prompt, user: [interaction.user.id] }, { localOnly: true, username: interaction.user.username })
   const said = result instanceof Error ? `Not sent: ${result.message}` : `Sent to the agent.\n\n${NOTE}`
   if (!(result instanceof Error)) {

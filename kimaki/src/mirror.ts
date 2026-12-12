@@ -372,7 +372,7 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'upload-req
 }
 
 // Asks the other chat's bot and returns its answer (the lock route's data), or null when none answered.
-export async function askPeers<T>(bot: Pick<Bot, 'peerDataDirs'>, route: 'choice.claim', input: Record<string, unknown>, timeoutMs = 15_000): Promise<T | null> {
+export async function askPeers<T>(bot: Pick<Bot, 'peerDataDirs'>, route: 'choice.claim' | 'briefing.answers', input: Record<string, unknown>, timeoutMs = 15_000): Promise<T | null> {
   for (const dir of bot.peerDataDirs) {
     const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
     if (!token || !port) continue

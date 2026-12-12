@@ -645,6 +645,16 @@ export const lockRoutes = {
     },
   }),
   // Both copies of a prompt the two chats show take one choice (mirror-choice.ts).
+  'briefing.answers': route({
+    input: z.object({sessionId:text('sessionId'),item:z.string().regex(/^[a-z0-9-]{1,32}$/),body:z.object({v:z.number().int().positive(),briefing:text('briefing'),picks:z.record(z.string(),z.unknown()),answers:z.array(z.unknown()),text:text('text'),user_id:z.string().regex(/^\d{1,20}$/)})}),
+    run: async (bot,{sessionId,item,body})=>{
+      const thread=bot.store.getState().sessionThreads[sessionId]
+      if(!bot.hubGateway || !thread || bot.store.getState().roots[thread]!==sessionId) return {status:404}
+      const {hubJson}=await import('./hub-sender.ts')
+      const response=await hubJson(bot.token,`${bot.hubGateway}/hub/workspace/${thread}/items/${item}/answers`,body)
+      return {status:response.status}
+    },
+  }),
   'choice.claim': route({
     input: z.object({ kind: text('kind'), id: text('id'), label: text('label'), sessionId: z.string().optional(), user: z.string().optional(),paths:z.array(z.string()).min(1).max(10).optional() }),
     run: async (bot, input) => claimHere(bot, input),

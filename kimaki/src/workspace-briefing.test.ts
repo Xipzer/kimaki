@@ -55,7 +55,7 @@ test('on Discord: up to four asks of one choice or boxes are selects and Send; m
   const b = (await read(dir, 'needs.json', brief)) as Exclude<Awaited<ReturnType<typeof read>>, Error | null>
   const few = briefingMessage({ item: 'needs-you', title: 'Needs you', v: 2, form: b })
   expect(few.content).toMatch(/^Workspace · Needs you · v2\n\n\*\*Needs you\*\*/)
-  expect(few.content).toContain('the Vocorum page does not show them as sent')
+  expect(few.content).toContain('Send once from either chat')
   const rows = few.components.map((r) => r.toJSON().components)
   expect(rows.map((r) => r.map(idOf))).toEqual([['brief:pick:needs-you:0'], ['brief:pick:needs-you:1'], ['brief:send:needs-you']])
   expect(rows[0]![0]).toMatchObject({ min_values: 0, max_values: 1, options: [{ value: 'c0' }, { value: 'c1' }, { value: '__skip' }] })
