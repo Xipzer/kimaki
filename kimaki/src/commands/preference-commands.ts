@@ -35,6 +35,7 @@ import { ConfigError, DbError } from '../errors.ts'
 import { button, buttonRow, paginate, selectedPage, selectRow, type UiMessage } from '../format-parts.ts'
 import { replyError, resolveTarget, respondChoices, type InteractionRoutes, type InteractionTarget } from '../interaction-context.ts'
 import * as schema from '../schema.ts'
+import { createModelLists, type ModelLists } from '../model-lists.ts'
 import { agentSelection, primaryAgents, switchAgent } from '../sessions.ts'
 
 const MODEL_PREFIX = 'model:'
@@ -212,7 +213,17 @@ async function resetButtons(bot: Bot, { target, hash }: { target: InteractionTar
   return buttons.length > 0 ? [buttonRow(buttons)] : []
 }
 
-async function enabledModels(bot: Bot, directory: string) {
+// Fork (model-lists.ts): one per bot, so an idle thread's cold project answers like a warm one.
+const modelLists = new WeakMap<Bot, ModelLists<EnabledModel>>()
+type EnabledModel = Exclude<Awaited<ReturnType<typeof loadEnabledModels>>, Error>[number]
+
+function enabledModels(bot: Bot, directory: string) {
+  let lists = modelLists.get(bot)
+  if (!lists) modelLists.set(bot, (lists = createModelLists((dir) => loadEnabledModels(bot, dir))))
+  return lists(directory)
+}
+
+async function loadEnabledModels(bot: Bot, directory: string) {
   const location = { directory }
   const load = () =>
     Promise.all([
