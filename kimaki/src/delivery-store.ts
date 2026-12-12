@@ -14,11 +14,22 @@ export function journal(owner: { dataDir: string }) {
     db = new DatabaseSync(file)
     db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS plans(session TEXT PRIMARY KEY, plan TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL, payload TEXT NOT NULL);`)
     journals.set(owner, db)
   }
   return db
+}
+
+export function action<T>(bot:{dataDir:string},id:string):T | undefined {
+  const row=journal(bot).prepare('SELECT value FROM actions WHERE id=?').get(id)
+  return row ? JSON.parse(String(row.value)) : undefined
+}
+
+export function saveAction(bot:{dataDir:string},id:string,value?:unknown) {
+  if(value===undefined) journal(bot).prepare('DELETE FROM actions WHERE id=?').run(id)
+  else journal(bot).prepare('INSERT OR REPLACE INTO actions VALUES(?,?)').run(id,JSON.stringify(value))
 }
 
 export function closeJournal(owner: object) {

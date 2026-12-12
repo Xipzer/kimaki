@@ -10,6 +10,7 @@ import { ConfigError, DiscordError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { send } from './prompt.ts'
 import { shellCallShown, type AgentButton, type AgentPrompt, type ThreadView } from './thread-reducer.ts'
+import { action, saveAction, closeJournal } from './delivery-store.ts'
 
 export function parseButton(value: string): ConfigError | AgentButton {
   const match = value.match(/:(white|blue|green|red)$/)
@@ -89,7 +90,7 @@ async function waitForShellCall(
 }
 
 // One per bot (bot.features.agentUi). The upload waits stay in this closure.
-export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode'>): AgentUi {
+export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode' | 'dataDir'>): AgentUi {
   // Agent UI upload id -> the `kimaki upload-request` call waiting for files.
   const uploads = new Map<string, UploadWait>()
 
@@ -116,6 +117,7 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode'>
       const waited = await waitForShellCall(bot, { toolCall, signal })
       if (waited instanceof Error) return waited
     }
+    if (prompt.buttons) saveAction(bot,`buttons:${threadId}:${prompt.id}`,prompt)
     bot.eventLoop.dispatch(threadId, { type: 'kimaki.agent-ui', prompt })
     if (prompt.buttons) return { shown: true as const }
     return new Promise<UploadResult>((resolve) => {
@@ -184,6 +186,7 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode'>
       unsubscribe()
       for (const pending of uploads.values()) cancelUpload(pending)
       uploads.clear()
+      closeJournal(bot)
     },
   }
 }
@@ -192,7 +195,31 @@ export function createAgentUi(bot: Pick<Bot, 'store' | 'eventLoop' | 'opencode'>
 // upload button opens the file modal.
 async function clickAgentButton(bot: Bot, interaction: ButtonInteraction) {
   const [, id = '', index = '0'] = interaction.customId.split(':')
-  const prompt = shownPrompt(bot, { id, threadId: interaction.channelId })
+  const key=`buttons:${interaction.channelId}:${id}`
+  const live=shownPrompt(bot, { id, threadId: interaction.channelId })
+  const stored=action<AgentPrompt | 'answered'>(bot,key)
+  if (stored==='answered') return interaction.reply({content:'This choice was already sent.',flags:MessageFlags.Ephemeral})
+  const prompt=live ?? stored
+  if (interaction.customId.startsWith('action_button:')) {
+    // Pre-journal buttons still have their original, bot-authored component.
+    const component=interaction.component
+    const label=prompt?.buttons?.[Number(index)]?.label ?? ('label' in component ? component.label : null)
+    const sessionId=bot.store.getState().roots[interaction.channelId]
+    if (!sessionId || (prompt && prompt.sessionId!==sessionId) || !label || interaction.message.author.id!==bot.discord.user?.id) {
+      return interaction.reply({content:'This button is not attached to its original session.',flags:MessageFlags.Ephemeral})
+    }
+    await interaction.deferUpdate()
+    if (action(bot,key)==='answered') return
+    saveAction(bot,key,'answered')
+    const result=await send(bot,{threadId:interaction.channelId,prompt:`User clicked: ${label}`,user:[interaction.user.id]},{shownIn:interaction.message.id,clicked:true})
+    if(result instanceof Error){
+      saveAction(bot,key,prompt)
+      return interaction.followUp({content:result.message,flags:MessageFlags.Ephemeral})
+    }
+    if(live) bot.eventLoop.dispatch(interaction.channelId,{type:'kimaki.agent-ui-dismiss',id,result:`clicked "${label}"`})
+    else await interaction.message.edit({content:`-# clicked "${label}"`,components:[],allowedMentions:{parse:[]}}).catch(()=>undefined)
+    return
+  }
   if (!prompt) return interaction.reply({ content: 'This request has expired', flags: MessageFlags.Ephemeral })
   if (!prompt.buttons) {
     const files = new FileUploadBuilder().setCustomId('files').setMinValues(1).setMaxValues(prompt.maxFiles ?? 5).setRequired(true)
@@ -202,13 +229,6 @@ async function clickAgentButton(bot: Bot, interaction: ButtonInteraction) {
       .addLabelComponents(new LabelBuilder().setLabel('Files').setFileUploadComponent(files))
     return interaction.showModal(modal)
   }
-  await interaction.deferUpdate()
-  const item = prompt.buttons[Number(index)]
-  if (!item) return
-  bot.eventLoop.dispatch(interaction.channelId, { type: 'kimaki.agent-ui-dismiss', id, result: `clicked "${item.label}"` })
-  // The dismissed buttons show the click.
-  const result = await send(bot, { threadId: interaction.channelId, prompt: `User clicked: ${item.label}`, user: [interaction.user.id] }, { shownIn: interaction.message.id, clicked: true })
-  if (result instanceof Error) await interaction.followUp({ content: result.message, flags: MessageFlags.Ephemeral })
 }
 
 export const agentUiRoutes: InteractionRoutes = {

@@ -285,7 +285,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const shim = await installShim({ dataDir: options.dataDir, argv: options.kimakiArgv })
   if (shim instanceof Error) return shim
   // The features that non-interaction code reaches through bot.features.
-  const agentUi = createAgentUi({ store, eventLoop, opencode })
+  const agentUi = createAgentUi({ store, eventLoop, opencode, dataDir: options.dataDir })
   cleanup.defer(() => agentUi.stop())
   const ingress = createIngress()
   const boards = createWorkspaceBoards({ pin: !workspace })
