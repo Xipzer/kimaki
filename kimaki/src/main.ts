@@ -34,6 +34,7 @@ import { loadPeerBindings } from './peer-bindings.ts'
 import { closeJournal } from './delivery-store.ts'
 import { hubSender } from './hub-sender.ts'
 import { createOutbox } from './hub-outbox.ts'
+import { mentionLinks } from './mention-links.ts'
 import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
@@ -156,10 +157,11 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   const db = opened.db
 
   const privateGateway = hubBaseUrl({ restUrl: options.discordRestUrl, token: options.token })
-  const outbox = privateGateway ? createOutbox(options, privateGateway, options.token) : undefined
+  const mentions = options.peerDataDirs?.length ? mentionLinks(options.dataDir,options.peerDataDirs,!!privateGateway,(id):boolean=>discord.users.cache.has(id)) : undefined
+  const outbox = privateGateway ? createOutbox(options, privateGateway, options.token, mentions) : undefined
   cleanup.defer(() => { hubSender(options).stop(); closeJournal(options) })
   const transport = retryRefused()
-  const discord = new Client({
+  const discord: Client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildVoiceStates],
     partials: [Partials.Channel, Partials.Message, Partials.User, Partials.ThreadMember],
     rest: {
@@ -168,7 +170,11 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
       rejectOnRateLimit: (data) => data.method.toUpperCase() === 'POST' && data.route.endsWith('/commands'),
       // Fork (refused-retry.ts): writes made while the hub restarts arrive late instead of never.
       // Fork (secret-mask.ts): vault values never reach Discord or the hub.
-      makeRequest: ((make) => (url: string, init: Parameters<typeof make>[1]) => make(url, { ...init, body: maskBody(init.body) }))(outbox?.wrap(transport) ?? transport),
+      makeRequest: ((make) => (url: string, init: Parameters<typeof make>[1]) => {
+        const body = maskBody(init.body)
+        const translate = !outbox && mentions && /\/channels\/\d+\/messages(?:\/\d+)?(?:\?.*)?$/.test(url)
+        return make(url, { ...init, body: translate ? mentions.body(body) : body })
+      })(outbox?.wrap(transport) ?? transport),
       // Fork: keep connections to Discord open between requests (undici closes them after 4 s idle), so typing,
       // sends and edits reuse one instead of a new handshake (and a new Windows NAT port on WSL) each time.
       agent: new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 300_000, connect: { timeout: 20_000 } }),
@@ -313,6 +319,7 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
     ...(workspace && { textLimit: HUB_TEXT_LIMIT }),
     hubGateway: privateGateway,
     outbox,
+    mentions,
     // Fork (hub-queues.ts): queues and sleeps reported to a Vocorum hub.
     features: { withSleepLock: createSleepLock(), waitForPlugin: createPluginWait({ opencode }), agentUi, voiceCalls, coordinatorNotes, ingress, boards, items: createWorkspaceItems(), queueMerge: createQueueMerge(), jobs: createJobs(), siteRelay: createSiteRelay(), terminal: createTerminal(), machineStatus: createMachineStatus(), queues: createHubQueues({ hubUrl: privateGateway }), live: createHubLive({ hubUrl: privateGateway }) },
   }

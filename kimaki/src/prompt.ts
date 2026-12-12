@@ -158,7 +158,7 @@ export async function prompt(
       files: attached,
       ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill })) }),
       delivery,
-      metadata: { discord: { ...discord, ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
+      metadata: { discord: { ...discord, ...(bot.mentions && {mentionId:bot.mentions.forAgent(author.id)}), ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
   }
   const result = replaces ? await replaceQueued(bot, { sessionID: sessionId, replacements: [{ old: replaces, next }] })
     : await oc(bot, 'session.prompt', client => client.session.prompt(next))
