@@ -20,7 +20,8 @@ import { fetchConversation, oc, threadOfSession, type Bot } from './bot.ts'
 import { ConfigError, DiscordError } from './errors.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
-import { askPeers, fanOutToPeers } from './mirror.ts'
+import { fanOutToPeers } from './mirror.ts'
+import { choiceKind, takeChoice } from './mirror-choice.ts'
 import { send } from './prompt.ts'
 import type { AgentButton } from './thread-reducer.ts'
 
@@ -134,26 +135,7 @@ export async function claimPost(bot: Bot, { postId, label, user }: { postId: str
   return { chosen: true, label }
 }
 
-async function claimAtPeer(bot: Bot, input: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string } | null> {
-  const answer = await askPeers<{ chosen?: unknown; label?: unknown }>(bot, 'post.claim', input)
-  return typeof answer?.chosen === 'boolean' && typeof answer.label === 'string' ? { chosen: answer.chosen, label: answer.label } : null
-}
-
-// One winner per post across both copies: the Discord-side bot decides, the hub side asks it (or decides alone
-// when it cannot be reached).
-async function claim(bot: Bot, input: { postId: string; label: string; user: string }): Promise<{ chosen: boolean; label: string }> {
-  if (!bot.hubUrl || bot.peerDataDirs.length === 0) {
-    const local = await claimPost(bot, input)
-    if (local.chosen) fanOutToPeers(bot, 'post.claim', input)
-    return local
-  }
-  const decided = await claimAtPeer(bot, input)
-  if (decided && !decided.chosen) {
-    await claimPost(bot, { ...input, label: decided.label })
-    return decided
-  }
-  return claimPost(bot, input)
-}
+choiceKind('post', (bot, { id, label, user }) => claimPost(bot, { postId: id, label, user: user ?? '' }))
 
 export async function post(bot: Bot, input: PostInput): Promise<Error | { threadId: string; originThreadId: string; messageIds: string[] }> {
   if (!input.mirrored && !relayOn(bot.dataDir)) return new ConfigError({ reason: 'Post relay is off on this bot. Turn it on with `kimaki post-relay on`, or use kimaki send' })
@@ -206,7 +188,7 @@ async function clickPostButton(bot: Bot, interaction: ButtonInteraction) {
   const [origin = '', postId = '', index = '0'] = interaction.customId.slice(POST_BUTTON_PREFIX.length).split(':')
   const label = ('label' in interaction.component && interaction.component.label) || `option ${Number(index) + 1}`
   await interaction.deferUpdate().catch(() => undefined)
-  const claimed = await claim(bot, { postId, label, user: interaction.user.username })
+  const claimed = await takeChoice(bot, { kind: 'post', id: postId, label, user: interaction.user.username })
   if (!claimed.chosen) {
     await interaction.message.edit({ components: [] }).catch(() => undefined)
     return interaction.followUp({ content: `Already chosen: ${claimed.label}`, flags: MessageFlags.Ephemeral }).catch(() => undefined)

@@ -11,7 +11,7 @@ import type { InteractionRoutes } from './interaction-context.ts'
 import { send } from './prompt.ts'
 import { shellCallShown, type AgentButton, type AgentPrompt, type ThreadView } from './thread-reducer.ts'
 import { action, saveAction, closeJournal } from './delivery-store.ts'
-import { askPeers, fanOutToPeers } from './mirror.ts'
+import { choiceKind, takeChoice } from './mirror-choice.ts'
 
 export function parseButton(value: string): ConfigError | AgentButton {
   const match = value.match(/:(white|blue|green|red)$/)
@@ -212,7 +212,7 @@ async function clickAgentButton(bot: Bot, interaction: ButtonInteraction) {
       return interaction.reply({content:'This button is not attached to its original session.',flags:MessageFlags.Ephemeral})
     }
     await interaction.deferUpdate()
-    const taken=await takeChoice(bot,{sessionId,id,label})
+    const taken=await takeChoice(bot,{kind:'buttons',sessionId,id,label})
     if(!taken.chosen) return interaction.followUp({content:'This choice was already sent.',flags:MessageFlags.Ephemeral})
     const result=await send(bot,{threadId:interaction.channelId,prompt:`User clicked: ${label}`,user:[interaction.user.id]},{shownIn:interaction.message.id,clicked:true})
     if(result instanceof Error){
@@ -233,9 +233,9 @@ async function clickAgentButton(bot: Bot, interaction: ButtonInteraction) {
   }
 }
 
-// Fork (mirror.ts): both chats of a session (Discord and hub bots on one machine) show a `kimaki buttons` prompt
-// under one id, so a click is one choice: it is taken here (synchronously: two clicks in this process cannot both
-// win) and on the other chat, whose copy closes with the clicked line; a click on a copy already taken sends nothing.
+// Fork (mirror-choice.ts): both chats of a session show a `kimaki buttons` prompt under one id, so a click is one
+// choice. Taken here synchronously (two clicks in this process cannot both win); this chat's copy closes with the
+// clicked line.
 export function claimButtons(bot: Pick<Bot, 'store' | 'eventLoop' | 'dataDir'>, { sessionId, id, label }: { sessionId: string; id: string; label: string }): { chosen: boolean; label: string } {
   const threadId = bot.store.getState().sessionThreads[sessionId]
   if (!threadId) return { chosen: true, label }
@@ -247,22 +247,7 @@ export function claimButtons(bot: Pick<Bot, 'store' | 'eventLoop' | 'dataDir'>, 
   return { chosen: true, label }
 }
 
-// One winner per prompt across both chats, as posts (post-relay.ts claim): the Discord-side bot decides; the hub
-// side asks it first (and decides alone when it cannot be reached).
-async function takeChoice(bot: Bot, input: { sessionId: string; id: string; label: string }): Promise<{ chosen: boolean; label: string }> {
-  if (bot.peerDataDirs.length === 0) return claimButtons(bot, input)
-  if (!bot.hubUrl) {
-    const local = claimButtons(bot, input)
-    if (local.chosen) fanOutToPeers(bot, 'buttons.claim', input)
-    return local
-  }
-  const decided = await askPeers<{ chosen: boolean; label: string }>(bot, 'buttons.claim', input)
-  if (decided && !decided.chosen) {
-    claimButtons(bot, { ...input, label: decided.label })
-    return decided
-  }
-  return claimButtons(bot, input)
-}
+choiceKind('buttons', (bot, { sessionId, id, label }) => claimButtons(bot, { sessionId: sessionId ?? '', id, label }))
 
 export const agentUiRoutes: InteractionRoutes = {
   buttons: { 'action_button:': clickAgentButton, 'file_upload_btn:': clickAgentButton },

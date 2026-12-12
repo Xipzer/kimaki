@@ -14,7 +14,8 @@ import * as orm from 'drizzle-orm'
 import { Duration, Option, Schema } from 'effect'
 import { z } from 'zod'
 
-import { claimButtons, parseButton } from './agent-ui.ts'
+import { parseButton } from './agent-ui.ts'
+import { claimHere } from './mirror-choice.ts'
 import { fetchConversation, isCoordinatorChannel, modelFlags, oc, projectOf, type Bot, type ModelChoice } from './bot.ts'
 import { credential, loginCli } from './commands/login-commands.ts'
 import { threadReaders } from './coordinator.ts'
@@ -643,12 +644,12 @@ export const lockRoutes = {
       return { jobs: bot.features.jobs.list(sessionId).map(({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread }) => ({ id, label, value, max, unit, detail, state, updatedAt, threadId: thread })) }
     },
   }),
-  // Both copies of a `kimaki buttons` prompt take one choice (agent-ui.ts claimButtons).
-  'buttons.claim': route({
-    input: z.object({ sessionId: text('sessionId'), id: text('id'), label: text('label') }),
-    run: async (bot, input) => claimButtons(bot, input),
+  // Both copies of a prompt the two chats show take one choice (mirror-choice.ts).
+  'choice.claim': route({
+    input: z.object({ kind: text('kind'), id: text('id'), label: text('label'), sessionId: z.string().optional(), user: z.string().optional() }),
+    run: async (bot, input) => claimHere(bot, input),
   }),
-  // Both copies of a post take one choice (post-relay.ts claim).
+  // Kept for a peer still on a build from before choice.claim (post-relay.ts claimPost).
   'post.claim': route({
     input: z.object({ postId: text('postId'), label: text('label'), user: text('user') }),
     run: async (bot, input) => claimPost(bot, input),

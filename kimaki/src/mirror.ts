@@ -355,7 +355,7 @@ export function watchPeerRoutines(bot: Bot): () => void {
 
 // `kimaki buttons` and `upload-to-discord` run on the Kimaki that owns the session; the peer
 // shows the same on its chat. Fire and forget: the other chat must never slow or fail the call.
-export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'post.claim' | 'buttons.claim' | 'copy.settings' | 'copy.pairs' | 'job.set' | 'job.done' | 'job.remove', input: Record<string, unknown>): void {
+export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' | 'upload' | 'mirror.echo' | 'mirror.channel' | 'post' | 'choice.claim' | 'copy.settings' | 'copy.pairs' | 'job.set' | 'job.done' | 'job.remove', input: Record<string, unknown>): void {
   for (const dir of bot.peerDataDirs) {
     void (async () => {
       const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
@@ -372,7 +372,7 @@ export function fanOutToPeers(bot: Pick<Bot, 'peerDataDirs'>, route: 'buttons' |
 }
 
 // Asks the other chat's bot and returns its answer (the lock route's data), or null when none answered.
-export async function askPeers<T>(bot: Pick<Bot, 'peerDataDirs'>, route: 'post.claim' | 'buttons.claim', input: Record<string, unknown>, timeoutMs = 15_000): Promise<T | null> {
+export async function askPeers<T>(bot: Pick<Bot, 'peerDataDirs'>, route: 'choice.claim', input: Record<string, unknown>, timeoutMs = 15_000): Promise<T | null> {
   for (const dir of bot.peerDataDirs) {
     const [token, port] = await Promise.all(['lock-token', 'lock-port'].map((file) => fs.promises.readFile(path.join(dir, file), 'utf8').catch(() => null)))
     if (!token || !port) continue
