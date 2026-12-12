@@ -29,6 +29,9 @@ import { createCoordinatorNotes } from './coordinator.ts'
 import { installPluginShim, watchOpencode, type OpencodeEndpoint } from './opencode-server.ts'
 import { countUserProjects, defaultMachineName } from './project.ts'
 import { retryRefused } from './refused-retry.ts'
+import { recoverQueue } from './queue-plan.ts'
+import { closeJournal } from './delivery-store.ts'
+import { hubSender } from './hub-sender.ts'
 import { createScheduler, systemClock, type Clock } from './scheduler.ts'
 import { createEventRecorder, syncSessionTranscript } from './session-events.ts'
 import { confirmsWorkspace } from './workspace-steps.ts'
@@ -374,6 +377,8 @@ export async function startBot(options: StartBotOptions): Promise<Error | BotHan
   cleanup.defer(await boards.start(bot))
   cleanup.defer(bot.features.items.start(bot))
   cleanup.defer(bot.features.jobs.start(bot))
+  cleanup.defer(() => { hubSender(bot).stop(); closeJournal(bot) })
+  recoverQueue(bot)
   cleanup.defer(bot.features.queueMerge.start(bot))
   cleanup.defer(bot.features.siteRelay.start(bot))
   cleanup.defer(bot.features.terminal.start(bot, { onSwitch: () => bot.features.queues.rehello() }))

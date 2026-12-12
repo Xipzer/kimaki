@@ -98,6 +98,8 @@ export function promptIdForMessage(messageId: string): string {
   return `msg_discord_${messageId}`
 }
 
+import { replaceQueued, type Source, type Submission } from './queue-plan.ts'
+import { once } from './delivery-store.ts'
 export async function prompt(
   bot: Bot,
   {
@@ -112,6 +114,7 @@ export async function prompt(
     voiceNote,
     skills = [],
     id = promptIdForMessage(messageId),
+    replaces,
     echo,
     sender,
     interrupted,
@@ -129,6 +132,7 @@ export async function prompt(
     // Skill IDs attached to the prompt (`/<skill>-skill`).
     skills?: readonly string[]
     id?: string
+    replaces?: string
     // Line the thread shows when OpenCode takes the prompt (queue.ts), for
     // inputs that have no Discord message: wakes, scheduled runs.
     echo?: string
@@ -148,8 +152,7 @@ export async function prompt(
     .flatMap((pending) => pending.buttons ? pending.buttons.map((item) => `button "${item.label}"`.slice(0, 80)) : ['file upload request'])
     .slice(0, 10)
   const discord: TurnContext & { home?: string } = { userId: author.id, username: author.username, messageId, threadId, threadName, attachments, ...(interrupted && { interrupted }), ...(dismissedButtons.length > 0 && { dismissedButtons }), ...(bot.home && { home: bot.home }) }
-  const result = await oc(bot, 'session.prompt', (client) =>
-    client.session.prompt({
+  const next: Submission = {
       sessionID: sessionId,
       id,
       text,
@@ -157,8 +160,9 @@ export async function prompt(
       ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill })) }),
       delivery,
       metadata: { discord: { ...discord, ...(voiceNote && { voiceNote }), ...(echo && { echo }) }, ...(sender && { sender }) },
-    }),
-  )
+  }
+  const result = replaces ? await replaceQueued(bot, { sessionID: sessionId, replacements: [{ old: replaces, next }] })
+    : await oc(bot, 'session.prompt', client => client.session.prompt(next))
   if (result instanceof Error) return result
 }
 
@@ -241,12 +245,15 @@ export async function steer(
     sender?: Sender
   },
 ): Promise<OpenCodeUnavailableError | OpenCodeError | void> {
-  // Read before stopping it: the run's tool lines close as it stops.
-  const work = runningWork(bot.store.getState().threads[input.threadId])
-  const cancelled = await cancelPendingUi(bot, input.threadId)
-  if (cancelled instanceof Error) return cancelled
-  const interrupted = await interrupt(bot, input.sessionId)
-  if (interrupted instanceof Error) return interrupted
+  const work = await once(bot, `interrupt:${input.sessionId}:${input.messageId}`, async () => {
+    const work = runningWork(bot.store.getState().threads[input.threadId])
+    const cancelled = await cancelPendingUi(bot, input.threadId)
+    if (cancelled instanceof Error) return cancelled
+    const interrupted = await interrupt(bot, input.sessionId)
+    if (interrupted instanceof Error) return interrupted
+    return work
+  })
+  if (work instanceof Error) return work
   return prompt(bot, { ...input, delivery: 'steer', interrupted: work })
 }
 
@@ -266,11 +273,14 @@ export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): 
   const mergedId = `msg_merged_${Date.now()}`
   bot.features.queues.merging(queued.map((item) => item.id), { threadId, into: mergedId })
   // Cancelled one by one: one the run took meanwhile is left out (it runs on its own).
-  const taken: typeof queued = []
-  for (const item of queued) if (!((await cancelQueuedPrompt(bot, { threadId, inboxID: item.id })) instanceof Error)) taken.push(item)
-  if (taken.length === 0) return { merged: 0, ids: [] }
+  const ids = await replaceQueued(bot, {sessionID: sessionId, replacements: queued.map(item => ({old:item.id})), merge:{id:mergedId, sources:queued}})
+  if (ids instanceof Error) return ids
+  return { merged:ids.length, ids }
+}
+
+export function mergedPrompt(sessionId: string, mergedId: string, taken: Source[]): Submission {
   const time = (ms: number) => new Date(ms).toISOString().slice(11, 16)
-  const who = (item: (typeof queued)[number]) => {
+  const who = (item: Source) => {
     const metadata = item.payload.metadata ?? {}
     const discord = metadata['discord'] && typeof metadata['discord'] === 'object' ? (metadata['discord'] as Record<string, unknown>) : {}
     const sender = metadata['sender'] && typeof metadata['sender'] === 'object' ? (metadata['sender'] as Record<string, unknown>) : null
@@ -300,12 +310,12 @@ export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): 
     discord['attachments'] = attachments
   }
   // One line per part under the echo, on a Vocorum hub only (queue.ts hubEcho).
-  const name = (item: (typeof queued)[number]) => {
+  const name = (item: Source) => {
     const d = item.payload.metadata?.['discord']
     return d && typeof d === 'object' && typeof (d as Record<string, unknown>)['username'] === 'string' ? String((d as Record<string, unknown>)['username']) : 'someone'
   }
   const echoParts = taken.map((item) => `**${name(item)}** ${time(item.time.created)}: ${stripTurnContext(item.payload.text).trim()}`).join('\n')
-  const merged = await oc(bot, 'session.prompt', (client) => client.session.prompt({
+  return {
     sessionID: sessionId, id: mergedId, text, delivery: 'queue', files,
     metadata: {
       ...(discord && { discord: { ...discord, echo: `Merged ${taken.length} queued messages`, echoParts } }),
@@ -313,10 +323,7 @@ export async function mergeQueue(bot: Bot, { threadId }: { threadId: string }): 
       ...(base['sender'] !== undefined && { sender: base['sender'] }),
       merged: taken.map((item) => item.id),
     },
-  }))
-  if (merged instanceof Error) return merged
-  logger.log(`merged ${taken.length} queued messages in thread ${threadId}`)
-  return { merged: taken.length, ids: taken.map((item) => item.id) }
+  }
 }
 
 export async function cancelQueuedPrompt(bot: Bot, { threadId, inboxID }: { threadId: string; inboxID: string }) {
@@ -373,8 +380,6 @@ export async function requeueEdited(
   const route = parseTextMessage({ content: message.content })
   const sessionId = rootSession(bot, message.channelId)
   if (sessionId instanceof Error) return sessionId
-  const cancelled = await cancelQueuedPrompt(bot, { threadId: message.channelId, inboxID })
-  if (cancelled instanceof Error) return cancelled
   const text = voiceNote ? message.content : route?.kind === 'queue' || route?.kind === 'steer' ? route.text : files.length > 0 ? '' : null
   if (text === null) return
   const author = { id: message.author.id, username: message.author.username }
@@ -392,6 +397,7 @@ export async function requeueEdited(
     ...(voiceNote && { voiceNote: { ...voiceNote, transcript: text } }),
     // IDs are unique per item: every edit gets its own.
     id: `${promptIdForMessage(message.id)}_e${message.editedTimestamp ?? Date.now()}`,
+    replaces: inboxID,
   })
 }
 
@@ -588,7 +594,7 @@ export async function dispatch(
   }
   switch (route.kind) {
     case 'btw':
-      return forkBtw(bot, { source: conversation, text: route.text, author, messageId, files, voiceNote, agent: route.agent, parentSessionId, sender })
+      return once(bot, `fork:${conversation.id}:${messageId}`, () => forkBtw(bot, { source: conversation, text: route.text, author, messageId, files, voiceNote, agent: route.agent, parentSessionId, sender }))
     case 'new-session':
       // A fresh conversation in the same channel, with no history.
       return startSession(bot, {

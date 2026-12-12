@@ -10,9 +10,7 @@
 import type { V2Event } from '@opencode/client'
 
 import type { Bot } from './bot.ts'
-import { createLogger } from './logger.ts'
-
-const logger = createLogger('LIVE')
+import { hubJson, hubSender } from './hub-sender.ts'
 
 const PROGRESS_CHARS = 4_000
 const TOOLS_KEPT = 50
@@ -28,8 +26,7 @@ type Run = {
   toolsDirty: boolean
   reasoningDirty: boolean
   ended: boolean
-  inFlight: boolean
-  again: boolean
+  generation: number
 }
 
 function titleOf(input: Record<string, unknown> | undefined): string | undefined {
@@ -57,13 +54,18 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
   const seq = () => (lastSeq = Math.max(Date.now(), lastSeq + 1))
   const runs = new Map<string, Run>()
 
-  async function flush(thread: string) {
+  function flush(thread: string) {
     const r = runs.get(thread)
     if (!r || !bot || !hubUrl || !on) return
-    if (r.inFlight) { r.again = true; return }
-    if (!r.reasoningDirty && !r.toolsDirty && !r.ended) return
-    r.inFlight = true
-    r.again = false
+    const terminal = r.ended
+    hubSender(bot).submit(`live:${thread}`, { latest: !terminal, delay: terminal ? 0 : 90, send: () => send(thread, r, terminal) })
+  }
+
+  async function send(thread: string, r: Run, terminal: boolean) {
+    if (!bot || !on) return false
+    if (!terminal && (r.ended || runs.get(thread) !== r)) return true
+    const generation = ++r.generation
+    const block = r.block
     const offset = r.hubLength ?? 0
     const body: Record<string, unknown> = { seq: seq(), run: r.run }
     if (r.ended) Object.assign(body, { reasoning: null, tools: [] })
@@ -73,28 +75,33 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
       // (one whose call was cut off by a retry never is).
       if (r.toolsDirty) body['tools'] = liveTools(r.tools.values())
     }
-    r.reasoningDirty = false
+    const length = r.text.length
     r.toolsDirty = false
-    const response = await fetch(`${hubUrl}/hub/live/${thread}`, {
-      method: 'PUT', headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
-    }).catch((error: Error) => error)
-    r.inFlight = false
-    if (response instanceof Error || !response.ok) {
-      if (!(response instanceof Error) && response.status === 409) { r.hubLength = null; r.reasoningDirty = true }
-      else if (!(response instanceof Error) && response.status === 403) { runs.delete(thread); return }
-      else { logger.warn(`live ${thread}: ${response instanceof Error ? response.message : response.status}`); r.reasoningDirty ||= 'reasoning' in body; r.toolsDirty ||= 'tools' in body }
-    } else {
-      const answer = await response.json().catch(() => null) as { length?: unknown } | null
-      if (body['reasoning'] && typeof answer?.length === 'number') r.hubLength = answer.length
+    const response = await hubJson(bot.token, `${hubUrl}/hub/live/${thread}`, body).catch(() => null)
+    const answer = await response?.json().catch(() => null) as { length?: unknown } | null
+    if (r.generation !== generation) return false
+    if (terminal) {
+      if (!response?.ok) return false
+      if (runs.get(thread) === r) runs.delete(thread)
+      return true
     }
-    if (r.ended && !r.inFlight && !r.again) { if (runs.get(thread) === r) runs.delete(thread); return }
-    if (r.again || r.reasoningDirty || r.toolsDirty) void flush(thread)
+    if (r.ended || runs.get(thread) !== r) return true
+    if (!response?.ok) {
+      r.toolsDirty ||= 'tools' in body
+      if (r.block === block && response?.status === 409) { r.hubLength = null; r.reasoningDirty = !!block }
+      return false
+    }
+    if (r.block === block && body['reasoning']) {
+      r.hubLength = answer?.length === length ? length : null
+      r.reasoningDirty = r.text.length !== length
+    }
+    return true
   }
 
   function runOf(thread: string, at: string): Run {
     let r = runs.get(thread)
     if (!r || r.ended) {
-      r = { run: at, block: null, text: '', hubLength: null, tools: new Map(), toolsDirty: false, reasoningDirty: false, ended: false, inFlight: false, again: false }
+      r = { run: at, block: null, text: '', hubLength: null, tools: new Map(), toolsDirty: false, reasoningDirty: false, ended: false, generation: 0 }
       runs.set(thread, r)
     }
     return r
@@ -155,7 +162,7 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
       case 'session.execution.failed':
       case 'session.execution.interrupted': {
         const r = runs.get(thread)
-        if (!r) return
+        if (!r || r.ended) return
         r.ended = true
         return void flush(thread)
       }
@@ -164,7 +171,19 @@ export function createHubLive({ hubUrl }: { hubUrl: string | null }) {
 
   return {
     // The hello said "live" and the hub took it.
-    setOn(value: boolean) { on = value && !!hubUrl; if (!on) runs.clear() },
+    setOn(value: boolean) {
+      on = value && !!hubUrl
+      if (!on || !bot) return
+      for (const [thread, r] of runs) {
+        if (r.ended) continue
+        r.generation++
+        r.hubLength = null
+        r.reasoningDirty = !!r.block
+        r.toolsDirty = true
+        flush(thread)
+      }
+      hubSender(bot).wake()
+    },
     start(b: Bot) {
       bot = b
       if (!hubUrl) return () => undefined
