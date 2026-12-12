@@ -39,7 +39,8 @@ export function activityProducer(bot:Bot, hello:()=>void) {
       if (typeof value!=='string' || !value) return
       epoch=value
       snapshot(true)
-      renewal=setInterval(()=>{if(previous!=='[]') snapshot(true)},10_000).unref()
+      // The epoch expires even with no active threads. Renew the empty lease too.
+      renewal=setInterval(()=>snapshot(true),10_000).unref()
     },
     changed() {
       if (!epoch || timer) return
