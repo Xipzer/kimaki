@@ -53,7 +53,8 @@ import { parseTextMessage, type Route } from './routes.ts'
 import { primaryAgents, startCoordinator, startSession } from './sessions.ts'
 import { isVoiceAttachment, parseVoiceMessage, transcribe, voiceFailureText, voiceMediaType, VoiceNoteIncompleteError, type AttachmentLike } from './voice.ts'
 import { attachmentName, type VoiceNote } from './voice-note.ts'
-import { createDeliveries, withDelivery } from './delivery.ts'
+import { createDeliveries, withDelivery, type Capture } from './delivery.ts'
+import { obligationReceipt } from './obligation.ts'
 import { isPost, routePostReply } from './post-relay.ts'
 import { copyAllowed } from './discord-copy.ts'
 
@@ -336,7 +337,9 @@ async function handleRemoteEnvelope(bot: Bot, { message, channelId, threadId }: 
 }
 
 // `statusMessage`: set when a Retry click handles a voice message again.
-async function handleMessage(bot: Bot, { message, statusMessage = null }: { message: Message; statusMessage?: Message | null }) {
+async function handleMessage(bot: Bot, { message, statusMessage = null, captured = deliveries.capture(message.id) }: { message: Message; statusMessage?: Message | null; captured?:Capture }) {
+  const receipt = obligationReceipt(bot,captured.obligation,message.id,message.channelId)
+  if (!receipt) return
   const channel = message.channel
   const thread = channel.isThread() ? channel : null
   const channelId = thread ? thread.parentId : channel.id
@@ -380,7 +383,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
     // A thread this bot opened has lost its session: say so instead of dropping the message.
     if ((bot.hubGateway || thread.ownerId === bot.discord.user?.id) && !message.author.bot) {
       if (bot.hubGateway) bot.features.queues.undelivered(thread.id, message.id, 'No agent is connected to this thread.')
-      await message.reply({ content: formatError(bot.hubGateway ? missingSession : 'This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+      const shown = await message.reply({ content: formatError(bot.hubGateway ? missingSession : 'This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+      if (shown) receipt(null,missingSession)
     }
     return
   }
@@ -388,7 +392,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   const reportError = async (error: Error) => {
     logger.error(`message ${message.id} failed`, error)
     if (thread) bot.features.queues.undelivered(thread.id, message.id, error.message)
-    await message.reply({ content: formatError(error.message), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+    const shown = await message.reply({ content: formatError(error.message), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
+    if (shown) receipt(sessionId ?? null,'Could not submit the message to the agent.')
   }
 
   const attachments = [...message.attachments.values()]
@@ -396,7 +401,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   const status = voice ? voiceStatus(message, statusMessage) : null
   // Until the voice message has a route, every failure can be retried.
   const routeError = async (error: Error) => {
-    if (status) await status.failed(error)
+    if (status) { await status.failed(error); receipt(sessionId ?? null,'Voice message could not be delivered.') }
     else await reportError(error)
   }
   const files = await saveAttachments({
@@ -420,7 +425,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   if (spoken instanceof Error) return routeError(spoken)
   const parsed = spoken?.route ?? parseTextMessage({ content: message.content }) ?? (files.length > 0 ? { kind: 'steer' as const, text: '' } : null)
   // Queue and fork need a session to wait for or fork from: only a thread honours them.
-  const delivery = thread ? deliveries.of(message.id) : undefined
+  const delivery = thread ? captured.delivery : undefined
   const route = parsed && delivery ? withDelivery(parsed, delivery) : parsed
   if (thread && delivery) bot.features.queues.chose(thread.id, message.id)
   await status?.clear()
@@ -451,6 +456,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
             ...input,
           })
     if (result instanceof Error) return reportError(result)
+    receipt(result?.sessionId ?? sessionId ?? null)
     if (!result || result.threadId === channel.id) return
     const note = route.kind === 'btw' ? `Session forked! Continue in <#${result.threadId}>` : `Started a new session in <#${result.threadId}>`
     await message.reply({ content: asSubtext(note), allowedMentions: { repliedUser: false }, flags: SILENT_MESSAGE_FLAGS }).catch(() => undefined)
@@ -469,6 +475,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
       showInput: Boolean(voice),
     })
     if (started instanceof Error) return reportError(started)
+    receipt(started.sessionId)
     return
   }
 
@@ -477,6 +484,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null }: { mess
   const result = await dispatch(bot, { ...input, conversation: thread, route })
   if (forking) bot.features.queues.forked(thread.id, message.id, result && !(result instanceof Error) ? result.threadId : null)
   if (result instanceof Error) return reportError(result)
+  receipt(result?.sessionId ?? sessionId ?? null)
   if (!result) return
   const note =
     route.kind === 'btw' ? `Session forked! Continue in <#${result.threadId}>` : `Started a new session in <#${result.threadId}>`
@@ -555,7 +563,8 @@ export function createIngress() {
       if (message.type === MessageType.ChannelNameChange) return serialize({ bot, channelId: message.channelId, task: () => handleThreadRename(bot, message) })
       // Pins, joins, boosts and other system messages are never prompts.
       if (message.type !== MessageType.Default && message.type !== MessageType.Reply) return
-      serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message }), message })
+      const captured = deliveries.capture(message.id)
+      serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message, captured }), message })
     })
     // Deleting a queued Discord message removes it from the queue.
     bot.discord.on(Events.MessageDelete, (message) => {
