@@ -2,6 +2,7 @@
 // and binds sessions to them (spec 27.2). New sessions, /resume, /fork,
 // /fork-subagent, btw forks, the session marker and the instructions entry.
 
+import { createLocationLists, type LocationLists } from './location-lists.ts'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -148,6 +149,14 @@ export async function primaryAgents(bot: Pick<Bot, 'opencode'>, directory: strin
   const agents = await oc(bot, 'agent.list', (client) => client.agent.list({ location: { directory } }))
   if (agents instanceof Error) return agents
   return agents.data.filter((agent) => agent.mode !== 'subagent' && !agent.hidden)
+}
+
+// Fork (location-lists.ts): the agents an autocomplete offers, answered for a cold project too.
+const agentLists = new WeakMap<object, LocationLists<Exclude<Awaited<ReturnType<typeof primaryAgents>>, Error>[number]>>()
+export function listedAgents(bot: Pick<Bot, 'opencode'>, directory: string) {
+  let lists = agentLists.get(bot)
+  if (!lists) agentLists.set(bot, (lists = createLocationLists((dir) => primaryAgents(bot, dir))))
+  return lists(directory)
 }
 
 // What a new session of the channel starts with: its project folder, and the channel agent or OpenCode's default agent.

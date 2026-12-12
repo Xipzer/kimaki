@@ -35,8 +35,8 @@ import { ConfigError, DbError } from '../errors.ts'
 import { button, buttonRow, paginate, selectedPage, selectRow, type UiMessage } from '../format-parts.ts'
 import { replyError, resolveTarget, respondChoices, type InteractionRoutes, type InteractionTarget } from '../interaction-context.ts'
 import * as schema from '../schema.ts'
-import { createModelLists, type ModelLists } from '../model-lists.ts'
-import { agentSelection, primaryAgents, switchAgent } from '../sessions.ts'
+import { createLocationLists, type LocationLists } from '../location-lists.ts'
+import { agentSelection, listedAgents, switchAgent } from '../sessions.ts'
 
 const MODEL_PREFIX = 'model:'
 const MODEL_RESET_PREFIX = 'model_reset:'
@@ -213,13 +213,13 @@ async function resetButtons(bot: Bot, { target, hash }: { target: InteractionTar
   return buttons.length > 0 ? [buttonRow(buttons)] : []
 }
 
-// Fork (model-lists.ts): one per bot, so an idle thread's cold project answers like a warm one.
-const modelLists = new WeakMap<Bot, ModelLists<EnabledModel>>()
+// Fork (location-lists.ts): one per bot, so an idle thread's cold project answers like a warm one.
+const modelLists = new WeakMap<Bot, LocationLists<EnabledModel>>()
 type EnabledModel = Exclude<Awaited<ReturnType<typeof loadEnabledModels>>, Error>[number]
 
 function enabledModels(bot: Bot, directory: string) {
   let lists = modelLists.get(bot)
-  if (!lists) modelLists.set(bot, (lists = createModelLists((dir) => loadEnabledModels(bot, dir))))
+  if (!lists) modelLists.set(bot, (lists = createLocationLists((dir) => loadEnabledModels(bot, dir), { machineWide: true })))
   return lists(directory)
 }
 
@@ -337,7 +337,7 @@ async function agentCommand(bot: Bot, interaction: ChatInputCommandInteraction) 
 async function agentChoices(bot: Bot, interaction: AutocompleteInteraction) {
   const target = await resolveTarget(bot, interaction.channelId)
   if (target instanceof Error) return respondChoices(interaction, target)
-  const agents = await primaryAgents(bot, target.directory)
+  const agents = await listedAgents(bot, target.directory)
   if (agents instanceof Error) return respondChoices(interaction, agents)
   const query = interaction.options.getFocused().toLowerCase()
   return respondChoices(

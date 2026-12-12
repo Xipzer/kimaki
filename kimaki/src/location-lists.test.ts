@@ -1,21 +1,21 @@
-// Fork (item 117): the model list answers for a cold project as for a warm one.
+// Fork (item 117): the bot's lists answer for a cold project as for a warm one.
 import { expect, test } from 'vitest'
 
-import { createModelLists } from './model-lists.ts'
+import { createLocationLists } from './location-lists.ts'
 
 const cold = new Error('OpenCode model.list failed: Location plugins did not finish activating')
 
 test("a cold project answers with the machine's last list at once, and its own once warm", async () => {
   const warm = new Set(['/busy'])
   const calls: string[] = []
-  const lists = createModelLists(async (directory) => {
+  const lists = createLocationLists(async (directory) => {
     calls.push(directory)
     if (!warm.has(directory)) {
       warm.add(directory)
       return cold
     }
     return directory === '/busy' ? ['a', 'b'] : ['a', 'b', 'local']
-  }, { patienceMs: 50 })
+  }, { machineWide: true, patienceMs: 50 })
   expect(await lists('/busy')).toEqual(['a', 'b'])
   // The idle thread's project is cold: the machine's list, not an empty one.
   expect(await lists('/idle')).toEqual(['a', 'b'])
@@ -26,7 +26,7 @@ test("a cold project answers with the machine's last list at once, and its own o
 
 test('a slow project answers with its last list within the patience, and keeps the new one', async () => {
   let mode: 'old' | 'slow' | 'hang' = 'old'
-  const lists = createModelLists(async () => {
+  const lists = createLocationLists(async () => {
     if (mode === 'old') return ['old']
     if (mode === 'hang') return new Promise<string[]>(() => undefined)
     await new Promise((resolve) => setTimeout(resolve, 200))
@@ -45,8 +45,21 @@ test('a slow project answers with its last list within the patience, and keeps t
 
 test('a machine that never listed waits for the first warm answer; an error only when none comes', async () => {
   let tries = 0
-  const warming = createModelLists(async () => (++tries < 3 ? cold : ['a']), { firstMs: 1_000, retryMs: 10 })
+  const warming = createLocationLists(async () => (++tries < 3 ? cold : ['a']), { firstMs: 1_000, retryMs: 10 })
   expect(await warming('/p')).toEqual(['a'])
-  const never = createModelLists(async () => cold, { firstMs: 60, retryMs: 10 })
+  const never = createLocationLists(async () => cold, { firstMs: 60, retryMs: 10 })
   expect(await never('/p')).toBe(cold)
+})
+
+test("a project's own list (agents, commands) never borrows another project's: a cold one waits for its own", async () => {
+  const warm = new Set(['/a'])
+  const lists = createLocationLists(async (directory) => {
+    if (!warm.has(directory)) {
+      warm.add(directory)
+      return cold
+    }
+    return [directory]
+  }, { firstMs: 1_000, retryMs: 10 })
+  expect(await lists('/a')).toEqual(['/a'])
+  expect(await lists('/b')).toEqual(['/b'])
 })

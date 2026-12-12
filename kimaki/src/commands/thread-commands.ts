@@ -3,6 +3,7 @@
 // /redo) and info (/context-usage, /session-id, /diff). They only call the
 // writers in prompt.ts and sessions.ts; session output comes from events.
 
+import { createLocationLists, type LocationLists } from '../location-lists.ts'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -34,7 +35,7 @@ import { abort, clearQueue, dispatch, redo, undo } from '../prompt.ts'
 import { formatCleared } from '../queue.ts'
 import type { Route } from '../routes.ts'
 import { formatDuration, type Message } from '../session-events.ts'
-import { endCoordinator, forkBtw, primaryAgents } from '../sessions.ts'
+import { endCoordinator, forkBtw, listedAgents } from '../sessions.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -143,15 +144,29 @@ async function queueOpencodeCommand(bot: Bot, interaction: ChatInputCommandInter
   return queueInput(bot, { interaction, conversation, route: { kind: 'command', name, arguments: args, queue: true }, echo })
 }
 
+// Fork (location-lists.ts): the commands the autocomplete offers, answered for a cold project too.
+const commandListsOf = new WeakMap<Bot, LocationLists<{ name: string; description?: string }>>()
+function commandLists(bot: Bot) {
+  let lists = commandListsOf.get(bot)
+  if (!lists) {
+    lists = createLocationLists(async (directory) => {
+      const commands = await oc(bot, 'command.list', (client) => client.command.list({ location: { directory } }))
+      return commands instanceof Error ? commands : commands.data
+    })
+    commandListsOf.set(bot, lists)
+  }
+  return lists
+}
+
 async function queueCommandChoices(bot: Bot, interaction: AutocompleteInteraction) {
   const target = await resolveTarget(bot, interaction.channelId)
   if (target instanceof Error) return respondChoices(interaction, target)
-  const commands = await oc(bot, 'command.list', (client) => client.command.list({ location: { directory: target.directory } }))
+  const commands = await commandLists(bot)(target.directory)
   if (commands instanceof Error) return respondChoices(interaction, commands)
   const query = interaction.options.getFocused().toLowerCase()
   return respondChoices(
     interaction,
-    commands.data
+    commands
       .filter((command) => !SKIPPED_COMMANDS.has(command.name) && command.name.toLowerCase().includes(query))
       .map((command) => ({ name: `/${command.name}${command.description ? ` - ${command.description}` : ''}`, value: command.name })),
   )
@@ -189,7 +204,7 @@ async function btwCommand(bot: Bot, interaction: ChatInputCommandInteraction, { 
 async function btwAgentChoices(bot: Bot, interaction: AutocompleteInteraction) {
   const target = await resolveTarget(bot, interaction.channelId)
   if (target instanceof Error) return respondChoices(interaction, target)
-  const agents = await primaryAgents(bot, target.directory)
+  const agents = await listedAgents(bot, target.directory)
   if (agents instanceof Error) return respondChoices(interaction, agents)
   const query = interaction.options.getFocused().toLowerCase()
   return respondChoices(
