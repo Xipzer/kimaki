@@ -18,10 +18,12 @@ import { rootSession, type Bot } from './bot.ts'
 import type { InteractionRoutes } from './interaction-context.ts'
 import { createLogger } from './logger.ts'
 import { cancelQueuedPrompt } from './prompt.ts'
+import { replaceQueued, type Submission } from './queue-plan.ts'
 import { discordMessageId, queuedItems, type PendingInput } from './queue.ts'
 import { oc } from './bot.ts'
 import { syncCopies } from './discord-copy.ts'
 import { terminalEnabled } from './terminal.ts'
+import { hubJson, hubSender, transient } from './hub-sender.ts'
 
 const logger = createLogger('QUEUES')
 
@@ -84,9 +86,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
 
   async function call(method: 'POST' | 'PUT', pathname: string, body: unknown) {
     if (!bot || !hubUrl) return null
-    return fetch(`${hubUrl}${pathname}`, {
-      method, headers: { authorization: `Bot ${bot.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
-    }).catch((error: Error) => { logger.warn(`hub ${method} ${pathname}`, error); return null })
+    return hubJson(bot.token, `${hubUrl}${pathname}`, body, method).catch(() => null)
   }
 
   function fromOf(p: PendingInput): QueueFrom {
@@ -118,7 +118,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const items = listOf(threadId)
     const ids = new Set(items.map((i) => i.id))
     const gone = [...(sent.get(threadId)?.items.values() ?? [])].filter((i) => !ids.has(i.id))
-    const out = left.get(threadId) ?? []
+    const out = [...(left.get(threadId) ?? [])]
     for (const item of gone) {
       if (out.some((l) => l.id === item.id)) continue
       const outcome = outcomes.get(item.id)?.outcome ?? 'dropped'
@@ -132,29 +132,42 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     }
     // Fork (queue-merge.ts): whether the thread merges its queued messages by itself.
     const auto = bot?.features.queueMerge.isAuto(bot, threadId) ?? false
+    if (out.length) left.set(threadId, out)
     return { seq: 0, items, left: out, sleep: sleeps.get(threadId) ?? null, merge_auto: auto }
   }
 
   function remember(threadId: string, report: Report, body: string) {
     sent.set(threadId, { items: new Map(report.items.map((i) => [i.id, i])), body })
-    left.delete(threadId)
+    const pending = left.get(threadId)?.filter(item => !report.left.includes(item))
+    if (pending?.length) left.set(threadId, pending)
+    else left.delete(threadId)
   }
 
-  async function flush(threadId: string) {
+  const dirty = new Set<string>()
+  function flush(threadId: string) {
     timers.delete(threadId)
-    if (!on || moving.has(threadId)) return
+    if (!on || !bot || moving.has(threadId)) return
+    dirty.add(threadId)
+    hubSender(bot).submit('queues', { latest: true, send: async () => {
+      for (const id of dirty) {
+        dirty.delete(id)
+        if (!await reportThread(id)) { dirty.add(id); return false }
+      }
+      return true
+    } })
+  }
+
+  async function reportThread(threadId: string) {
+    if (moving.has(threadId)) return true
     const report = reportOf(threadId)
     const body = JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false })
-    if (report.left.length === 0 && sent.get(threadId)?.body === body) return
-    if (report.left.length === 0 && !sent.has(threadId) && report.items.length === 0 && !report.sleep) return
+    if (report.left.length === 0 && sent.get(threadId)?.body === body) return true
+    if (report.left.length === 0 && !sent.has(threadId) && report.items.length === 0 && !report.sleep) return true
     report.seq = seq()
     const response = await call('PUT', `/hub/queues/${threadId}`, report)
-    if (!response?.ok) {
-      if (response) logger.warn(`queue report of ${threadId}: ${response.status} ${(await response.text().catch(() => '')).slice(0, 160)}`)
-      left.set(threadId, report.left)
-      return
-    }
+    if (!response?.ok) return !!response && !transient(response.status)
     remember(threadId, report, body)
+    return true
   }
 
   function changed(threadId: string, wait = FLUSH_MS) {
@@ -184,32 +197,43 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     }
   }
 
-  async function hello() {
+  function hello() {
+    if (!bot) return
+    hubSender(bot).wake()
+    hubSender(bot).submit('hello', { latest: true, send: handshake })
+  }
+
+  async function handshake() {
     // Fork (hub-live.ts): the same hello offers the live run feed.
     // Fork (terminal.ts, machine-status.ts): "terminal" only while this machine's own switch is on.
     const response = await call('POST', '/hub/hello', { features: ['delivery', 'live', 'jobs', 'machine-stats', 'machine-log', ...(terminalEnabled() ? ['terminal'] : [])] })
-    on = !!response?.ok
-    const answer = on ? await response!.clone().json().catch(() => null) as { features?: unknown } | null : null
+    if (!response?.ok) return !!response && !transient(response.status)
+    const answer = await response.json().catch(() => null) as { features?: unknown } | null
+    if (!answer) return false
+    on = true
     bot!.features.live.setOn(on && Array.isArray(answer?.features) && answer.features.includes('live'))
     // Fork (jobs.ts): a hub with the job routes draws its own card.
     bot!.features.jobs.setHub(on && Array.isArray(answer?.features) && answer.features.includes('jobs'))
-    if (!on) {
-      if (response && response.status !== 404) logger.warn(`hub hello: ${response.status}`)
-      return
-    }
     // Fork (discord-copy.ts, item 32): the Discord copies of this machine's hub threads.
     void syncCopies(bot!)
     await readSleeps()
-    sent.clear()
+    hubSender(bot!).submit('queues', { send: sweep })
+    return true
+  }
+
+  async function sweep() {
+    if (moving.size) return false
     const state = bot!.store.getState()
     const threads = new Set([...Object.keys(state.threads), ...sleeps.keys(), ...forks.keys(), ...undelivered.keys(), ...left.keys()])
     const reports = [...threads].map((thread) => ({ thread, report: reportOf(thread) }))
       .filter(({ report }) => report.items.length > 0 || report.sleep || report.left.length > 0)
     const body = { threads: reports.map(({ thread, report }) => ({ thread, ...report, seq: seq() })) }
     const swept = await call('PUT', '/hub/queues', body)
-    if (!swept?.ok) { logger.warn(`queue sweep: ${swept?.status ?? 'no answer'}`); return }
+    if (!swept?.ok) return !!swept && !transient(swept.status)
+    sent.clear()
     for (const { thread, report } of reports) remember(thread, report, JSON.stringify({ items: report.items, sleep: report.sleep, merge_auto: report.merge_auto ?? false }))
     logger.log(`hub queues: hello accepted, ${reports.length} thread(s) reported`)
+    return true
   }
 
   // Events lost while the stream to OpenCode was down (one too large for it ends it, 16 MB): a
@@ -262,26 +286,18 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
     const queued = inbox.filter((i) => i.type === 'user' && i.delivery === 'queue')
     const at = queued.findIndex((i) => itemIdOf(i.id) === id)
     if (at <= 0) return
-    const others = queued.map((i) => itemIdOf(i.id)).filter((i) => i !== id)
+    const replacements: {old:string; next:Submission}[] = []
     for (const item of queued) {
       if (itemIdOf(item.id) === id || item.type !== 'user') continue
-      const cancelled = await cancelQueuedPrompt(b, { threadId, inboxID: item.id })
-      if (cancelled instanceof Error) return cancelled
       const { text, files = [], skills = [], metadata } = item.payload
-      const again = await oc(b, 'session.prompt', (client) => client.session.prompt({
+      replacements.push({old:item.id, next:{
         sessionID: sessionId, id: `${item.id.replace(/_f\d+$/, '')}_f${Date.now()}`, text, delivery: 'queue',
         files: files.map((f) => ({ uri: f.source.type === 'uri' ? f.source.uri : `data:${f.mime};base64,${f.data}`, ...(f.name && { name: f.name }) })),
         ...(skills.length > 0 && { skills: skills.map((skill) => ({ id: skill.id })) }), ...(metadata && { metadata }),
-      }))
-      if (again instanceof Error) return again
+      }})
     }
-    // The report waits until the thread's view holds every item again (or the run took them).
-    for (let i = 0; i < 40; i++) {
-      const view = b.store.getState().threads[threadId]
-      const listed = new Set(view ? queuedItems(view).map((p) => itemIdOf(p.inboxID)) : [])
-      if (others.every((o) => listed.has(o) || outcomes.get(o)?.outcome === 'delivered')) return
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
+    const result = await replaceQueued(b, {sessionID:sessionId, replacements})
+    if (result instanceof Error) return result
   }
 
   async function act(b: Bot, interaction: ButtonInteraction) {
@@ -356,6 +372,7 @@ export function createHubQueues({ hubUrl }: { hubUrl: string | null }) {
       poll.unref()
       return () => {
         on = false
+        hubSender(b).stop()
         b.discord.off(Events.ShardReady, onReady)
         off(); unsubscribe(); clearInterval(poll)
         for (const t of timers.values()) clearTimeout(t)

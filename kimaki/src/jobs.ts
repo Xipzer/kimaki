@@ -19,6 +19,7 @@ import { fetchConversation, oc, type Bot } from './bot.ts'
 import { copyAllowed } from './discord-copy.ts'
 import { ConfigError } from './errors.ts'
 import { createLogger } from './logger.ts'
+import { hubJson, hubSender, transient } from './hub-sender.ts'
 import { fanOutToPeers } from './mirror.ts'
 import { send } from './prompt.ts'
 
@@ -148,12 +149,12 @@ export function createJobs({ editEveryMs = envNumber('KIMAKI_JOB_EDIT_EVERY_MS',
   function publish(job: Job, method: 'PUT' | 'DELETE' = 'PUT') {
     const b = bot
     if (!b?.hubGateway || !hubJobs) return
-    void fetch(`${b.hubGateway}/hub/jobs/${job.threadId}/${encodeURIComponent(job.id)}`, {
-      method, headers: { authorization: `Bot ${b.token}`, 'content-type': 'application/json' },
-      ...(method === 'PUT' && { body: JSON.stringify(hubBody(job)) }), signal: AbortSignal.timeout(10_000),
-    }).then((response) => {
-      if (!response.ok) logger.warn(`the hub did not take job ${job.id} (${method}, HTTP ${response.status})`)
-    }, (error: Error) => logger.warn(`job ${job.id} not sent to the hub: ${error.message}`))
+    const route = `/hub/jobs/${job.threadId}/${encodeURIComponent(job.id)}`
+    const body = method === 'PUT' ? hubBody(job) : undefined
+    hubSender(b).submit(route, { latest: method === 'PUT', send: async () => {
+      const response = await hubJson(b.token, `${b.hubGateway}${route}`, body, method)
+      return !transient(response.status)
+    } })
   }
 
   function render(card: Card, { atOnce = false }: { atOnce?: boolean } = {}) {
