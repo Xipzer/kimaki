@@ -60,7 +60,6 @@ import { copyAllowed } from './discord-copy.ts'
 
 const logger = createLogger('INGRESS')
 // Fork (delivery.ts): the send choice a Vocorum hub puts beside a message.
-const deliveries = createDeliveries()
 // Later messages of the channel wait for downloads (createIngress).
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const VOICE_RETRY_PREFIX = 'voice_retry:'
@@ -337,19 +336,20 @@ async function handleRemoteEnvelope(bot: Bot, { message, channelId, threadId }: 
 }
 
 // `statusMessage`: set when a Retry click handles a voice message again.
-async function handleMessage(bot: Bot, { message, statusMessage = null, captured = deliveries.capture(message.id) }: { message: Message; statusMessage?: Message | null; captured?:Capture }) {
+async function handleMessage(bot: Bot, { message, statusMessage = null, captured = {} }: { message: Message; statusMessage?: Message | null; captured?:Capture }) {
   const receipt = obligationReceipt(bot,captured.obligation,message.id,message.channelId)
   if (!receipt) return
   const channel = message.channel
   const thread = channel.isThread() ? channel : null
   const channelId = thread ? thread.parentId : channel.id
-  if (!channelId || !message.inGuild()) return
+  if (!channelId || !message.inGuild()) return receipt(null,'This message is outside a project channel.')
 
   const project = await projectOf(bot, channelId)
-  if (project instanceof Error) return logger.warn(project)
-  if (!project) return
+  if (project instanceof Error) { logger.warn(project); return receipt(null,'I could not read the project for this channel.') }
+  if (!project) return receipt(null,'No project is connected to this channel.')
   if (project.channel_type === 'voice') {
     // The text chat of the voice channel talks to the running call.
+    receipt(null,'Voice channel text goes to the call, not an agent session.')
     if (message.author.bot || thread || !(await authorCanUseKimaki(bot, message))) return
     bot.features.voiceCalls.text(bot, {
       guildId: message.guild.id,
@@ -360,31 +360,36 @@ async function handleMessage(bot: Bot, { message, statusMessage = null, captured
     return
   }
   // Fork (post-relay.ts): a post never starts a run, from this bot or another machine's.
-  if (isPost(message)) return
+  if (isPost(message)) return receipt(null,'A post does not start an agent session.')
   if (message.author.id === bot.discord.user?.id) {
+    receipt(null,'Bot messages do not start agent sessions.')
     return handleRemoteEnvelope(bot, { message, channelId, threadId: thread?.id ?? null })
   }
   if (!(await authorCanUseKimaki(bot, message))) {
     logger.log(`ignoring ${message.author.username}: no Kimaki permission`)
-    return
+    return receipt(null,'You do not have permission to use this agent.')
   }
   // Fork (discord-copy.ts): with the Discord copy off here, the conversation is on the hub only.
   if (!copyAllowed(bot, thread?.id ?? channelId)) {
+    receipt(null,'The Discord copy is turned off. Continue in Vocorum.')
     await message.reply({ content: asSubtext('This conversation continues in Vocorum only: its Discord copy is turned off.'), allowedMentions: { repliedUser: false }, flags: SILENT_MESSAGE_FLAGS }).catch(() => undefined)
     return
   }
   const replied = await retranscribeTarget(message)
-  if (replied) return handleMessage(bot, { message: replied })
+  if (replied) {
+    receipt(null,'This is a transcription request for an earlier message.')
+    return handleMessage(bot, { message: replied })
+  }
   // A coordinator channel has its root session under the channel ID.
   const coordinator = !thread && isCoordinatorChannel(bot, channelId)
   if (thread) loadPeerBindings(bot,thread.id)
   const sessionId = bot.store.getState().roots[thread?.id ?? (coordinator ? channelId : '')]
   if (thread && !sessionId) {
+    receipt(null,missingSession)
     // A thread this bot opened has lost its session: say so instead of dropping the message.
     if ((bot.hubGateway || thread.ownerId === bot.discord.user?.id) && !message.author.bot) {
       if (bot.hubGateway) bot.features.queues.undelivered(thread.id, message.id, 'No agent is connected to this thread.')
-      const shown = await message.reply({ content: formatError(bot.hubGateway ? missingSession : 'This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
-      if (shown) receipt(null,missingSession)
+      await message.reply({ content: formatError(bot.hubGateway ? missingSession : 'This thread has no session any more, so the message was not delivered. Send it in the project channel to start a new one.'), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
     }
     return
   }
@@ -392,8 +397,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null, captured
   const reportError = async (error: Error) => {
     logger.error(`message ${message.id} failed`, error)
     if (thread) bot.features.queues.undelivered(thread.id, message.id, error.message)
-    const shown = await message.reply({ content: formatError(error.message), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
-    if (shown) receipt(sessionId ?? null,'Could not submit the message to the agent.')
+    receipt(sessionId ?? null,'Could not submit the message to the agent.')
+    await message.reply({ content: formatError(error.message), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
   }
 
   const attachments = [...message.attachments.values()]
@@ -413,10 +418,10 @@ async function handleMessage(bot: Bot, { message, statusMessage = null, captured
   const missing = files.filter((file) => file.missing).map((file) => file.name)
   if (missing.length > 0) {
     await message.reply({ content: formatError(`Could not download ${missing.join(', ')}. Sent your message without ${missing.length === 1 ? 'it' : 'them'}; attach ${missing.length === 1 ? 'it' : 'them'} again if needed.`), flags: NOTIFY_MESSAGE_FLAGS }).catch(() => undefined)
-    if (!voice && !message.content.trim() && missing.length === files.length) return
+    if (!voice && !message.content.trim() && missing.length === files.length) return receipt(sessionId ?? null,'No attachments could be downloaded.')
   }
   // Fork (post-relay.ts): a reply to a post goes to the agent that posted it, not to this thread's agent.
-  if (thread && !voice && (await routePostReply(bot, message, files))) return
+  if (thread && !voice && (await routePostReply(bot, message, files))) return receipt(sessionId ?? null,'This reply was handled as a post, not a prompt for this thread.')
   const directory = sessionId && voice ? await workingDirectory(bot, { sessionId, projectDirectory: project.directory }) : project.directory
   if (directory instanceof Error) return routeError(directory)
   const spoken = voice && status
@@ -429,7 +434,7 @@ async function handleMessage(bot: Bot, { message, statusMessage = null, captured
   const route = parsed && delivery ? withDelivery(parsed, delivery) : parsed
   if (thread && delivery) bot.features.queues.chose(thread.id, message.id)
   await status?.clear()
-  if (!route) return
+  if (!route) return receipt(sessionId ?? null,'No text or file to send to the agent.')
   const input = { author, messageId: message.id, files, voiceNote: spoken?.voiceNote }
   // dispatch, startSession and startCoordinator log the prompt (logPrompt).
   // The transcription is not visible anywhere else.
@@ -508,11 +513,13 @@ export type Ingress = ReturnType<typeof createIngress>
 // Messages of one channel are handled in arrival order: a text sent while a voice
 // message is transcribed waits for it (voice-attachments.e2e.test.ts). A Retry click joins the same chain.
 export function createIngress() {
+  const deliveries = createDeliveries()
   const chains = new Map<string, Promise<void>>()
 
   // `message`: the person's message the task delivers; a failure is answered in the thread.
-  function serialize({ bot, channelId, task, message }: { bot: Bot; channelId: string; task: () => Promise<void>; message?: Message }) {
+  function serialize({ bot, channelId, task, message, failed }: { bot: Bot; channelId: string; task: () => Promise<void>; message?: Message; failed?:()=>void }) {
     const tell = (text: string) => {
+      failed?.()
       if (!message || message.author.bot) return
       if (message.channel.isThread()) bot.features.queues.undelivered(message.channelId, message.id, text)
       return message.reply({ content: formatError(text), flags: NOTIFY_MESSAGE_FLAGS }).then(() => undefined, () => undefined)
@@ -545,7 +552,26 @@ export function createIngress() {
   }
 
   function register(bot: Bot) {
-    deliveries.watch(bot.discord)
+    // discord.js suppresses MessageCreate for an id already in its cache.
+    // Reserve the channel's place from Raw, then use the normal hydrated message
+    // if available. Replays with a saved outcome never need to fetch the message.
+    const hydrated = new WeakMap<Capture,Message>()
+    deliveries.watch(bot.discord,(channelId,id,captured)=>{
+      if (!bot.hubGateway) return
+      const failed = () => obligationReceipt(bot,captured.obligation,id,channelId)?.(null,'The bot could not process this message.')
+      serialize({bot,channelId,failed,task:async()=>{
+        const answer = obligationReceipt(bot,captured.obligation,id,channelId)
+        if (!answer) return
+        let message = hydrated.get(captured)
+        if (!message) {
+          const channel = await bot.discord.channels.fetch(channelId)
+          if (!channel?.isTextBased()) return answer(null,'This channel is unavailable.')
+          message = await channel.messages.fetch({message:id,force:true})
+        }
+        if (message.webhookId || message.author.bot || (message.type !== MessageType.Default && message.type !== MessageType.Reply)) return answer(null,'Only a person’s message can start an agent session.')
+        await handleMessage(bot,{message,captured})
+      }})
+    })
     // A starter voice note lives in the project channel, not in its new thread. Its
     // copy is still keyed by the starter message's ID. Ignore unrelated channels.
     const hasMirrorSource = async (message: Pick<Message, 'id' | 'channelId' | 'attachments'>) => {
@@ -564,6 +590,7 @@ export function createIngress() {
       // Pins, joins, boosts and other system messages are never prompts.
       if (message.type !== MessageType.Default && message.type !== MessageType.Reply) return
       const captured = deliveries.capture(message.id)
+      if (captured.obligation && bot.hubGateway) { hydrated.set(captured,message); return }
       serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message, captured }), message })
     })
     // Deleting a queued Discord message removes it from the queue.
@@ -614,7 +641,8 @@ export function createIngress() {
 
   // A message the hub's Retry sends again, with its original delivery choice.
   function redeliver(bot: Bot, message: Message) {
-    serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message }), message })
+    const captured = {delivery:deliveries.of(message.id)}
+    serialize({ bot, channelId: message.channelId, task: () => handleMessage(bot, { message,captured }), message })
   }
 
   return { register, retry, holdThread, redeliver }

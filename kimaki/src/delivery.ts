@@ -19,7 +19,7 @@ const KEEP = 1000
 export function createDeliveries() {
   const byMessage = new Map<string, Capture>()
   return {
-    watch(discord: Pick<Client, 'on' | 'off'>) {
+    watch(discord: Pick<Client, 'on' | 'off'>, onOwed?: (channelId:string, messageId:string, captured:Capture)=>void) {
       const onRaw = (packet: { t?: unknown; d?: unknown }) => {
         if (packet.t !== 'MESSAGE_CREATE' || !packet.d || typeof packet.d !== 'object') return
         const { id, delivery, obligation } = packet.d as { id?: unknown; delivery?: unknown; obligation?: Obligation }
@@ -31,6 +31,8 @@ export function createDeliveries() {
         }
         if (!captured.delivery && !captured.obligation) return
         byMessage.set(id, captured)
+        const channelId = (packet.d as {channel_id?:unknown}).channel_id
+        if (captured.obligation && typeof channelId === 'string') onOwed?.(channelId,id,captured)
         if (byMessage.size > KEEP) byMessage.delete(byMessage.keys().next().value!)
       }
       discord.on(Events.Raw, onRaw)

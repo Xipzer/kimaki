@@ -8,6 +8,27 @@ import {obligationReceipt} from './obligation.ts'
 import {closeJournal} from './delivery-store.ts'
 import {hubSender} from './hub-sender.ts'
 import {createDeliveries} from './delivery.ts'
+import {createIngress} from './ingress.ts'
+
+test('no project answers undelivered, raw-only replay answers the same without fetching', async()=>{
+  const dataDir=mkdtempSync(join(tmpdir(),'owed-'))
+  const discord=new EventEmitter()
+  const project=vi.fn(async()=>undefined)
+  const bot={discord,dataDir,hubGateway:'https://hub.invalid',opencode:{ready:Promise.resolve()},db:{query:{channel_directories:{findFirst:project}}}} as never
+  const bodies:unknown[]=[]
+  vi.stubGlobal('fetch',async (_:string,init:RequestInit)=>{bodies.push(JSON.parse(String(init.body)));return Response.json({})})
+  try {
+    createIngress().register(bot)
+    const raw={t:'MESSAGE_CREATE',d:{id:'msg',channel_id:'chan',obligation:{id:'test',revision:1}}}
+    discord.emit(Events.Raw,raw)
+    discord.emit(Events.MessageCreate,{id:'msg',type:0,author:{id:'user'},channelId:'chan',channel:{id:'chan',isThread:()=>false},inGuild:()=>true})
+    await vi.waitFor(()=>expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toMatchObject({outcome:'undelivered',reason:expect.stringMatching(/project/i)})
+    discord.emit(Events.Raw,raw)
+    await vi.waitFor(()=>expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toEqual(bodies[0]);expect(project).toHaveBeenCalledOnce()
+  } finally {hubSender(bot).stop();closeJournal(bot);vi.unstubAllGlobals();rmSync(dataDir,{recursive:true})}
+})
 
 test('lost ack is replayed from disk and only a new revision can enter again',async()=>{
   const dataDir=mkdtempSync(join(tmpdir(),'obligation-'))
