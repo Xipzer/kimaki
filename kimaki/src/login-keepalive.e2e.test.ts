@@ -48,7 +48,10 @@ beforeAll(async () => {
   process.env['KIMAKI_ANTHROPIC_TOKEN_URL'] = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/oauth/token`
   process.env['KIMAKI_KEEPALIVE_FIRST_MS'] = '1500'
   process.env['KIMAKI_KEEPALIVE_EVERY_MS'] = '2000'
-  server = await startOpencodeTestServer({ plugins: [path.resolve('src/plugin/anthropic')] })
+  server = await startOpencodeTestServer({ plugins: [path.resolve('dist/plugin/anthropic')] })
+  // The service loads folder plugins lazily. Activate the deployed entrypoint
+  // just as the bot does, before creating the logins its own timer must renew.
+  await (await server.client()).rpc.call({ rpcID: 'kimaki-logins', method: 'keepalive', location: { directory: server.projectDirectory }, input: {} })
 }, 90_000)
 
 afterAll(async () => {
