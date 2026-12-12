@@ -47,6 +47,17 @@ async function ui(threadId: string, prefix: string) {
     return null
   } })
 }
+test('a button shown before a bot restart still reaches the original session', async () => {
+  const threadId = await start('button-marker')
+  const shown = await ui(threadId,'action_button:')
+  await waitForFooter({discord:twin.discord,threadId})
+  const original=bot.store.getState().roots[threadId]
+  await bot.stop()
+  bot=await startTestBot({dataDir,twin,server})
+  await twin.discord.thread(threadId).user(TEST_USER_ID).clickButton({messageId:shown.message.id,customId:shown.button.custom_id})
+  await waitFor({label:'accepted after restart',check:async()=>(await twin.discord.thread(threadId).text()).includes('Proceed accepted.')})
+  expect(bot.store.getState().roots[threadId]).toBe(original)
+},60_000)
 test('agent shim shows buttons after text and a click resumes the real session', async () => {
   const threadId = await start('button-marker')
   const shown = await ui(threadId, 'action_button:')
