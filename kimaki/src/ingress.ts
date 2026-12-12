@@ -394,6 +394,8 @@ async function handleMessage(bot: Bot, { message, statusMessage = null, captured
     return
   }
   const author = { id: message.author.id, username: message.author.username }
+  bot.mentions?.remember(author.id,author.username)
+  if (bot.mentions) for (const user of message.mentions.users.values()) bot.mentions.remember(user.id,user.username)
   const reportError = async (error: Error) => {
     logger.error(`message ${message.id} failed`, error)
     if (thread) bot.features.queues.undelivered(thread.id, message.id, error.message)

@@ -718,6 +718,7 @@ function localFilesBlock(paths: readonly string[]): string {
 const TurnContextSchema = z.object({
   username: z.string(),
   userId: z.string(),
+  mentionId: z.string().optional(),
   messageId: z.string(),
   threadId: z.string(),
   threadName: z.string(),
@@ -744,7 +745,8 @@ export function localTimestamp(ms: number): string {
 export function turnContext(metadata: Readonly<Record<string, unknown>> | undefined): string | null {
   const parsed = TurnContextSchema.safeParse(metadata?.['discord'])
   if (!parsed.success) return null
-  const { username, userId, messageId, threadId, threadName, attachments, localFiles, interrupted, dismissedButtons } = parsed.data
+  const { username, messageId, threadId, threadName, attachments, localFiles, interrupted, dismissedButtons } = parsed.data
+  const userId = parsed.data.mentionId ?? parsed.data.userId
   const files = attachments ? attachmentsBlock(attachments) : localFilesBlock(localFiles ?? [])
   const sender = metadata?.['sender'] && typeof metadata['sender'] === 'object' ? (metadata['sender'] as Record<string, unknown>) : null
   const kind = typeof sender?.['kind'] === 'string' ? sender['kind'] : null

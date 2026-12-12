@@ -16,7 +16,7 @@ function enforce(text: string) {
   return JSON.stringify(data)
 }
 
-export function createOutbox(owner: {dataDir:string}, hub: string, token: string) {
+export function createOutbox(owner: {dataDir:string}, hub: string, token: string, mentions?:ReturnType<typeof import('./mention-links.ts').mentionLinks>) {
   const db = journal(owner)
   const sender = hubSender(owner)
   let sendOnce: boolean | undefined
@@ -92,6 +92,7 @@ export function createOutbox(owner: {dataDir:string}, hub: string, token: string
 
   async function encode(route:string, method:string, input?: string | FormData | Uint8Array) {
     let body = maskBody(input)
+    if (mentions && route.includes('/messages')) body=mentions.body(body)
     if (method === 'POST') {
       if (typeof body === 'string') body = enforce(body)
       else if (body instanceof FormData) body.set('payload_json', enforce(String(body.get('payload_json'))))
