@@ -37,8 +37,24 @@ export function createOutbox(owner: {dataDir:string}, hub: string, token: string
   }
   for (const row of db.prepare('SELECT * FROM outbox ORDER BY seq').iterate()) enqueue(Number(row.seq), String(row.lane), JSON.parse(String(row.payload)))
 
-  async function put(route:string, method:string, input?: string | FormData | Uint8Array) {
+  // Serialise encoding, not acknowledgement. A later edit can be durable while
+  // its create is offline, but cannot jump ahead of a slow attachment read.
+  const writing = new Map<string, Promise<void>>()
+  function put(route:string, method:string, input?: string | FormData | Uint8Array) {
     const lane = `out:${route.match(/\/channels\/(\d+)\/messages/)?.[1] ?? route}`
+    const answer = Promise.withResolvers<Response>()
+    const save = async () => {
+      const record = await encode(route, method, input)
+      const seq = db.prepare('INSERT INTO outbox(lane,payload) VALUES(?,?)').run(lane, JSON.stringify(record)).lastInsertRowid
+      enqueue(seq, lane, record, answer.resolve)
+    }
+    const task = (writing.get(lane) ?? Promise.resolve()).then(save).catch(answer.reject)
+    writing.set(lane, task)
+    void task.then(() => { if (writing.get(lane) === task) writing.delete(lane) })
+    return answer.promise
+  }
+
+  async function encode(route:string, method:string, input?: string | FormData | Uint8Array) {
     let body = maskBody(input)
     if (method === 'POST') {
       if (typeof body === 'string') body = enforce(body)
@@ -55,9 +71,7 @@ export function createOutbox(owner: {dataDir:string}, hub: string, token: string
       if (typeof body !== 'string') type = 'application/octet-stream'
       bytes = Buffer.from(body).toString('base64')
     }
-    const record = { hub, route, method, type, bytes }
-    const seq = db.prepare('INSERT INTO outbox(lane,payload) VALUES(?,?)').run(lane, JSON.stringify(record)).lastInsertRowid
-    return new Promise<Response>(resolve => enqueue(seq, lane, record, resolve))
+    return { hub, route, method, type, bytes }
   }
 
   function wrap(fallback:RESTOptions['makeRequest']): RESTOptions['makeRequest'] {

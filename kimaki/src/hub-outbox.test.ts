@@ -6,6 +6,23 @@ import { createOutbox } from './hub-outbox.ts'
 import { journal, closeJournal } from './delivery-store.ts'
 import { hubSender } from './hub-sender.ts'
 
+test('a multipart mirror PUT cannot be overtaken by its later delete', async () => {
+  const owner = { dataDir: mkdtempSync(join(tmpdir(), 'outbox-')) }
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    calls.push(init.method!)
+    return Response.json({})
+  })
+  try {
+    const box = createOutbox(owner, 'https://hub.invalid', 'fixture')
+    const form = new FormData()
+    form.set('files[0]', new Blob(['a']), 'a.txt')
+    const path = '/hub/mirror/messages/4'
+    await Promise.all([box.put(path,'PUT',form),box.put(path,'DELETE')])
+    expect(calls).toEqual(['PUT','DELETE'])
+  } finally { vi.unstubAllGlobals(); closeJournal(owner); rmSync(owner.dataDir,{recursive:true}) }
+})
+
 test('lost POST response then process restart reuses the nonce before editing', async () => {
   const owner = { dataDir: mkdtempSync(join(tmpdir(), 'outbox-')) }
   const calls: string[] = []
