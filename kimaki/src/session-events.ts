@@ -310,6 +310,21 @@ export function transcriptsDir({ dataDir }: { dataDir: string }): string {
   return path.join(dataDir, 'transcripts')
 }
 
+// A cached tail is only a hint. A restart, changed heading, replaced file,
+// compaction, revert or missing overlap uses the full renderer below.
+import { createHash } from 'node:crypto'
+const tails = new Map<string,{stamp:string; heading:string; anchor:string}>()
+const anchor = (m:Message) => createHash('sha256').update(m.id).update(renderMessage(m,{thinking:true})).digest('hex')
+async function stamp(file:string) {
+  const s = await fs.promises.stat(file)
+  return `${s.ino}:${s.size}:${s.ctimeMs}`
+}
+async function rememberTail(file:string, heading:string, message:Message | undefined) {
+  if (!message) return
+  tails.set(file,{stamp:await stamp(file),heading,anchor:anchor(message)})
+  if (tails.size > 500) tails.delete(tails.keys().next().value!)
+}
+
 export async function writeTranscript({ client, dataDir, session }: { client: OpenCodeClient; dataDir: string; session: Pick<Session, 'id' | 'title' | 'location'> & { time: Pick<Session['time'], 'updated'> } }): Promise<OpenCodeError | ConfigError | void> {
   const messages = await allMessages({ client, sessionId: session.id })
   if (messages instanceof Error) return messages
@@ -321,16 +336,37 @@ export async function writeTranscript({ client, dataDir, session }: { client: Op
     await fs.promises.writeFile(temp, `${renderSession({ session, messages, thinking: true })}\n`, { mode: 0o600 })
     await fs.promises.utimes(temp, session.time.updated / 1000, session.time.updated / 1000)
     await fs.promises.rename(temp, file)
+    await rememberTail(file, renderSession({session,messages:[]}), messages.at(-1))
   })().catch((cause) => new ConfigError({ reason: `Cannot write ${file}`, cause }))
   if (written instanceof Error) await fs.promises.rm(temp, { force: true }).catch((error) => logger.warn(`cannot remove ${temp}`, error))
   return written
 }
 
-// The bot calls this when a run ends, so transcripts of new sessions appear on their own.
+const syncing = new Map<string,Promise<unknown>>()
 export async function syncSessionTranscript({ client, dataDir, sessionId }: { client: OpenCodeClient; dataDir: string; sessionId: string }): Promise<OpenCodeError | ConfigError | void> {
+  const file = path.join(transcriptsDir({dataDir}), `${sessionId}.md`)
+  const work = (syncing.get(file) ?? Promise.resolve()).then(async () => {
   const session = await client.session.get({ sessionID: sessionId }).catch((cause) => new OpenCodeError({ operation: 'session.get', cause }))
   if (session instanceof Error) return session
+  const prior = tails.get(file)
+  if (prior && prior.heading === renderSession({session,messages:[]})) {
+    const page = await client.message.list({sessionID:sessionId,order:'desc',limit:200}).catch(()=>null)
+    const batch = [...(page?.data ?? [])].reverse()
+    const overlap = batch.findIndex(m=>anchor(m)===prior.anchor)
+    const fresh = batch.slice(overlap+1)
+    if (overlap >= 0 && !fresh.some(m=>m.type==='compaction') && prior.stamp === await stamp(file).catch(()=>null)) {
+      try {
+        if (fresh.length) await fs.promises.appendFile(file, fresh.map(m=>`\n${renderMessage(m,{thinking:true})}\n`).join(''), {flush:true})
+        await fs.promises.utimes(file, session.time.updated/1000, session.time.updated/1000)
+        await rememberTail(file, prior.heading, batch.at(-1))
+        return
+      } catch { tails.delete(file) }
+    }
+  }
   return writeTranscript({ client, dataDir, session })
+  })
+  syncing.set(file, work)
+  try { return await work } finally { if (syncing.get(file) === work) syncing.delete(file) }
 }
 
 export type SyncResult = { written: number; skipped: number; failed: number }
